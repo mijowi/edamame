@@ -139,6 +139,7 @@ impl EditorState {
     /// `App::prepare_viewport` because the reveal is time-driven and has no action site of
     /// its own, so the no-op path must not allocate.
     pub fn sync_image_reveal(&mut self) -> bool {
+        let held = self.sync_figure_hold();
         let target = self.image_reveal_target();
         let unchanged = match (target, self.image_reveal.as_ref()) {
             (Some((ordinal, url, rows, preview_rows)), Some(cur)) => {
@@ -151,7 +152,7 @@ impl EditorState {
             _ => false,
         };
         if unchanged {
-            return false;
+            return held;
         }
         self.image_reveal = target.map(|(ordinal, url, rows, preview_rows)| ImageReveal {
             ordinal,
@@ -160,6 +161,50 @@ impl EditorState {
             preview_rows,
         });
         // Source is untouched, so every byte range survives the re-parse.
+        self.refresh_parsed();
+        true
+    }
+
+    /// Bring [`EditorState::figure_hold`] in line with the cursor: the line of a nested figure
+    /// (an image, diagram or `$$` formula inside a container) the cursor reveals, which the parse
+    /// then leaves as its source, so it reveals line by line like the rest of its container.
+    /// Re-parses when the held figure changes; `true` when it did.  Part of
+    /// [`Self::sync_image_reveal`], so it runs every event-loop pass.
+    fn sync_figure_hold(&mut self) -> bool {
+        // Mid-typing the parse is stale, and an in-line edit moves no figure's lines.
+        if self.parsed_dirty {
+            return false;
+        }
+        let line = self.buffer.char_to_line(self.cursor.offset);
+        let on_held = self
+            .parsed
+            .held_figure
+            .as_ref()
+            .is_some_and(|r| r.contains(&line));
+        // Taking a hold waits for the reveal; keeping one doesn't, as a revealed diagram stays
+        // latched (`latch_cursor_reveal`): a line move re-arms the delay, which would otherwise
+        // flash the figure back between two of its own lines.
+        let keep = on_held && self.figure_hold.is_some();
+        let take = || {
+            self.cursor_block_revealed()
+                && self
+                    .parsed
+                    .image_blocks
+                    .iter()
+                    .any(|i| i.nested && i.lines.contains(&line))
+        };
+        let wanted = (self.mode == Mode::Rendered && (keep || take())).then_some(line);
+        // Still on the held figure: follow the cursor, so an edit inside it can't leave the
+        // hold on a line it no longer covers, without a parse.
+        let unchanged = match (wanted, self.figure_hold) {
+            (Some(_), Some(_)) => on_held,
+            (None, None) => true,
+            _ => false,
+        };
+        self.figure_hold = wanted;
+        if unchanged {
+            return false;
+        }
         self.refresh_parsed();
         true
     }

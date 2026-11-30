@@ -36,7 +36,6 @@ pub(super) const VIEWPORT_DISPATCH_MARGIN: usize = 80;
 /// `ImageBlockInfo`s because the dispatcher branches on `info.source` to spot diagram blocks.
 pub(super) fn infos_in_viewport_window(
     image_blocks: &[crate::document::ImageBlockInfo],
-    source_map: &crate::document::SourceMap,
     scroll: usize,
     doc_height: usize,
     margin: usize,
@@ -46,7 +45,8 @@ pub(super) fn infos_in_viewport_window(
     image_blocks
         .iter()
         .filter_map(|info| {
-            let range = source_map.rendered_lines_for_block(info.block_idx);
+            // Empty for an image that drew no rows: nothing to show.
+            let range = info.rows.clone();
             if range.is_empty() {
                 return None;
             }
@@ -92,7 +92,7 @@ pub(super) fn infos_in_diff_viewport_window(
             .image_blocks
             .iter()
             .filter_map(|info| {
-                let range = parsed.source_map.rendered_lines_for_block(info.block_idx);
+                let range = info.rows.clone();
                 if range.is_empty() {
                     return None;
                 }
@@ -387,7 +387,6 @@ impl App {
 
         let mut infos = infos_in_viewport_window(
             &self.editor.parsed.image_blocks,
-            &self.editor.parsed.source_map,
             scroll,
             doc_height,
             VIEWPORT_DISPATCH_MARGIN,
@@ -692,33 +691,21 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::document::{ImageBlockInfo, SourceMap};
+    use crate::document::ImageBlockInfo;
 
-    /// A `(image_blocks, source_map)` pair where each image produces one rendered line at a known
-    /// position, block indices incrementing in order.
-    fn fixture(image_rows: &[(&str, usize)]) -> (Vec<ImageBlockInfo>, SourceMap) {
-        let total_rows = image_rows.iter().map(|(_, r)| r + 1).max().unwrap_or(0);
-        let mut rendered_to_block = vec![usize::MAX; total_rows];
-        let mut blocks = Vec::new();
-        for (i, (url, row)) in image_rows.iter().enumerate() {
-            rendered_to_block[*row] = i;
-            blocks.push(ImageBlockInfo {
+    /// Image blocks each reserving one rendered line at a known position, block indices
+    /// incrementing in order.
+    fn fixture(image_rows: &[(&str, usize)]) -> Vec<ImageBlockInfo> {
+        image_rows
+            .iter()
+            .enumerate()
+            .map(|(i, (url, row))| ImageBlockInfo {
                 block_idx: i,
-                alt: String::new(),
+                rows: *row..row + 1,
                 url: (*url).to_owned(),
-                source: None,
-            });
-        }
-        // Sentinel slots take their own index so unrelated rows don't collapse onto block 0.
-        for (i, slot) in rendered_to_block.iter_mut().enumerate() {
-            if *slot == usize::MAX {
-                *slot = blocks.len() + i;
-            }
-        }
-        let max_block = *rendered_to_block.iter().max().unwrap() + 1;
-        let ranges = (0..max_block).map(|i| i..i + 1).collect::<Vec<_>>();
-        let map = SourceMap::new(rendered_to_block, ranges.clone(), ranges, 0);
-        (blocks, map)
+                ..ImageBlockInfo::default()
+            })
+            .collect()
     }
 
     #[test]
@@ -805,8 +792,8 @@ mod tests {
 
     #[test]
     fn viewport_window_keeps_images_inside_visible_rows() {
-        let (blocks, map) = fixture(&[("a.png", 5), ("b.png", 50), ("c.png", 200)]);
-        let urls: Vec<String> = infos_in_viewport_window(&blocks, &map, 0, 20, 0)
+        let blocks = fixture(&[("a.png", 5), ("b.png", 50), ("c.png", 200)]);
+        let urls: Vec<String> = infos_in_viewport_window(&blocks, 0, 20, 0)
             .into_iter()
             .map(|i| i.url)
             .collect();
@@ -815,8 +802,8 @@ mod tests {
 
     #[test]
     fn viewport_window_keeps_images_inside_prefetch_margin() {
-        let (blocks, map) = fixture(&[("a.png", 5), ("b.png", 50), ("c.png", 200)]);
-        let urls: Vec<String> = infos_in_viewport_window(&blocks, &map, 0, 20, 40)
+        let blocks = fixture(&[("a.png", 5), ("b.png", 50), ("c.png", 200)]);
+        let urls: Vec<String> = infos_in_viewport_window(&blocks, 0, 20, 40)
             .into_iter()
             .map(|i| i.url)
             .collect();
@@ -825,8 +812,8 @@ mod tests {
 
     #[test]
     fn viewport_window_respects_scroll_offset() {
-        let (blocks, map) = fixture(&[("a.png", 5), ("b.png", 50), ("c.png", 200)]);
-        let urls: Vec<String> = infos_in_viewport_window(&blocks, &map, 180, 20, 10)
+        let blocks = fixture(&[("a.png", 5), ("b.png", 50), ("c.png", 200)]);
+        let urls: Vec<String> = infos_in_viewport_window(&blocks, 180, 20, 10)
             .into_iter()
             .map(|i| i.url)
             .collect();
@@ -835,8 +822,8 @@ mod tests {
 
     #[test]
     fn viewport_window_preserves_document_order() {
-        let (blocks, map) = fixture(&[("c.png", 2), ("a.png", 0), ("b.png", 1)]);
-        let urls: Vec<String> = infos_in_viewport_window(&blocks, &map, 0, 10, 0)
+        let blocks = fixture(&[("c.png", 2), ("a.png", 0), ("b.png", 1)]);
+        let urls: Vec<String> = infos_in_viewport_window(&blocks, 0, 10, 0)
             .into_iter()
             .map(|i| i.url)
             .collect();
@@ -848,15 +835,15 @@ mod tests {
 
     #[test]
     fn viewport_window_empty_when_all_images_above() {
-        let (blocks, map) = fixture(&[("a.png", 0), ("b.png", 5)]);
-        let urls = infos_in_viewport_window(&blocks, &map, 100, 20, 10);
+        let blocks = fixture(&[("a.png", 0), ("b.png", 5)]);
+        let urls = infos_in_viewport_window(&blocks, 100, 20, 10);
         assert!(urls.is_empty());
     }
 
     #[test]
     fn viewport_window_handles_saturating_scroll_underflow() {
-        let (blocks, map) = fixture(&[("a.png", 0), ("b.png", 5)]);
-        let urls: Vec<String> = infos_in_viewport_window(&blocks, &map, 2, 3, 100)
+        let blocks = fixture(&[("a.png", 0), ("b.png", 5)]);
+        let urls: Vec<String> = infos_in_viewport_window(&blocks, 2, 3, 100)
             .into_iter()
             .map(|i| i.url)
             .collect();

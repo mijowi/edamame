@@ -749,6 +749,7 @@ pub fn source_line_layout(parsed: &ParsedDoc, line: usize) -> LineLayout {
                     ..
                 },
             hang,
+            ..
         }) = origin
         {
             if lines.contains(&to_u32(rel)) {

@@ -198,16 +198,13 @@ impl<'t> Renderer<'t> {
 
 /// Whether `block` renders flush left, ignoring an `indent_prefix`, so an item indents it with
 /// [`Renderer::render_under_indent`]: everything but a paragraph, raw HTML and a list.  An image
-/// is left flush too, since its overlay paints from the view's left edge whatever the row's text.
+/// goes under the indent too: its overlay paints from its rows' hang (`ImageBlockInfo::inset`).
 fn renders_flush(block: &Block) -> bool {
     match block {
         Block::Paragraph { .. } => {
             crate::markdown::parser::post_pass::display_math_block_body(block).is_some()
         }
-        Block::Html(..)
-        | Block::HtmlComment(..)
-        | Block::ImageBlock { .. }
-        | Block::List { .. } => false,
+        Block::Html(..) | Block::HtmlComment(..) | Block::List { .. } => false,
         _ => true,
     }
 }

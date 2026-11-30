@@ -21,9 +21,9 @@ pub use inline_col_map::{strip_atx_closing, InlineColMap, RefLabels};
 pub use parser::{
     attach_nested_tui_columns_comments, attach_trailing_tui_columns_comments,
     display_math_block_body, parse, parse_document, parse_raw_with_ranges,
-    promote_diagram_code_blocks, promote_display_math_paragraphs, promote_html_comments,
-    promote_image_paragraphs, reconstruct_broken_display_math, split_display_math_paragraphs,
-    DocParse,
+    promote_diagram_code_blocks, promote_diagram_fences, promote_display_math_paragraphs,
+    promote_html_comments, promote_image_paragraphs, reconstruct_broken_display_math,
+    split_display_math_paragraphs, DocParse, Hold,
 };
 pub use render_cache::RenderCache;
 pub use renderer::{ImageRowOverride, Renderer};

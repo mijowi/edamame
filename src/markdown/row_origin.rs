@@ -26,6 +26,11 @@ pub struct RowOrigin {
     /// starts at `rendered_col` and so hangs there, a verbatim row under its own indentation
     /// too ([`Self::hung_under_indent`]); chrome hangs behind its containers' prefixes only.
     pub hang: u32,
+    /// The ordinal (among the document's image blocks, as `ParsedDoc::image_blocks` counts
+    /// them) of the image this row is reserved for; `None` for every other row.  How
+    /// `ParsedDoc` finds an image's rows inside a container, which carries it through
+    /// [`Self::shifted`] like the rest of the origin.
+    pub image: Option<u32>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -73,6 +78,7 @@ impl RowOrigin {
             }),
             cols: ColOrigin::Chrome,
             hang: 0,
+            image: None,
         }
     }
 
@@ -86,6 +92,7 @@ impl RowOrigin {
                 kind,
             },
             hang: rendered_col,
+            image: None,
         }
     }
 

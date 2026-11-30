@@ -25,8 +25,15 @@ use crate::terminal::ImageProtocol;
 /// area's origin.  Valid only for the frame it was built on.
 #[derive(Debug, Clone)]
 pub struct ImageLayoutSnapshot {
-    /// Virtual-block index in the current `ParsedDoc::source_map`.
+    /// Virtual-block index in the current `ParsedDoc::source_map` of the top-level block holding
+    /// the image (see `ImageBlockInfo::block_idx`).
     pub block_idx: usize,
+    /// The image's index in `ParsedDoc::image_blocks`: unique where `block_idx` is not, since
+    /// one container can hold several images.  Names its Kitty placement.
+    pub ordinal: usize,
+    /// Inside a container (`ImageBlockInfo::nested`): never the raw-revealed cursor block, which
+    /// is always a top-level image, so [`PaintContext::suppress_block_idx`] passes it by.
+    pub nested: bool,
     /// Alt text for the fallback placeholder.  Consumed only by tests; the live placeholder
     /// path is in `ui::rendered_view`.
     #[allow(dead_code)]
@@ -113,10 +120,7 @@ pub fn build_snapshots(state: &EditorState, area: Rect, scroll: usize) -> Vec<Im
     }
 
     for (ordinal, info) in state.parsed.image_blocks.iter().enumerate() {
-        let rendered_range = state
-            .parsed
-            .source_map
-            .rendered_lines_for_block(info.block_idx);
+        let rendered_range = info.rows.clone();
         if rendered_range.is_empty() {
             continue;
         }
@@ -157,20 +161,30 @@ pub fn build_snapshots(state: &EditorState, area: Rect, scroll: usize) -> Vec<Im
 
         // Clamp y to u16; `paint_images` refuses an uncropped rect that doesn't fully fit.
         let rect_y = image_top.max(0).min(u16::MAX as isize) as u16;
+        let (x, width) = inset_columns(area, info.inset);
         out.push(ImageLayoutSnapshot {
             block_idx: info.block_idx,
+            ordinal,
+            nested: info.nested,
             alt: info.alt.clone(),
             url: info.url.clone(),
             rect: Rect {
-                x: area.x,
+                x,
                 y: rect_y,
-                width: area.width,
+                width,
                 height: (reserved - source_rows_below).max(0).min(u16::MAX as isize) as u16,
             },
             natural_top: image_top,
         });
     }
     out
+}
+
+/// The columns an image `inset` cells in (behind its containers' prefixes) paints across:
+/// `(x, width)`, at least one cell wide.
+fn inset_columns(area: Rect, inset: usize) -> (u16, u16) {
+    let inset = (inset.min(u16::MAX as usize) as u16).min(area.width.saturating_sub(1));
+    (area.x + inset, area.width - inset)
 }
 
 /// Diff-mode counterpart of [`build_snapshots_cached`].
@@ -217,8 +231,8 @@ pub fn build_diff_snapshots(
         if scroll >= rc.total() {
             return;
         }
-        for info in &parsed.image_blocks {
-            let rendered_range = parsed.source_map.rendered_lines_for_block(info.block_idx);
+        for (ordinal, info) in parsed.image_blocks.iter().enumerate() {
+            let rendered_range = info.rows.clone();
             if rendered_range.is_empty() {
                 continue;
             }
@@ -241,14 +255,17 @@ pub fn build_diff_snapshots(
                 continue;
             }
             let rect_y = image_top.max(0).min(u16::MAX as isize) as u16;
+            let (x, width) = inset_columns(area, info.inset);
             out.push(ImageLayoutSnapshot {
                 block_idx: info.block_idx,
+                ordinal,
+                nested: info.nested,
                 alt: info.alt.clone(),
                 url: info.url.clone(),
                 rect: Rect {
-                    x: area.x,
+                    x,
                     y: rect_y,
-                    width: area.width,
+                    width,
                     height: reserved.max(0).min(u16::MAX as isize) as u16,
                 },
                 natural_top: image_top,
@@ -325,7 +342,7 @@ pub fn paint_images(snapshots: &[ImageLayoutSnapshot], ctx: PaintContext) {
     let mut placed: Vec<(u32, u32)> = Vec::new();
 
     for snap in snapshots {
-        if Some(snap.block_idx) == ctx.suppress_block_idx {
+        if !snap.nested && Some(snap.block_idx) == ctx.suppress_block_idx {
             continue;
         }
         let top = snap.natural_top;
@@ -511,7 +528,7 @@ fn paint_direct_placement(
     // The carrier cell has to exist before the transmit is taken: taking it and then failing to
     // write the symbol would drop the payload for good.
     let cell = buf.cell_mut((dst.x, dst.y))?;
-    let placement_id = crate::image::kitty_direct::placement_id(snap.block_idx);
+    let placement_id = crate::image::kitty_direct::placement_id(snap.ordinal);
     let transmit = direct.transmit.take();
     let symbol = crate::image::kitty_direct::place(
         direct.id,
@@ -829,6 +846,8 @@ mod tests {
         fn snap(url: &str, top: u16, height: u16) -> ImageLayoutSnapshot {
             ImageLayoutSnapshot {
                 block_idx: 0,
+                ordinal: 0,
+                nested: false,
                 alt: url.into(),
                 url: url.into(),
                 rect: Rect::new(0, top, AREA.width, height),
@@ -841,6 +860,8 @@ mod tests {
         fn snap_at(url: &str, natural_top: isize, height: u16) -> ImageLayoutSnapshot {
             ImageLayoutSnapshot {
                 block_idx: 0,
+                ordinal: 0,
+                nested: false,
                 alt: url.into(),
                 url: url.into(),
                 rect: Rect::new(0, natural_top.max(0) as u16, AREA.width, height),
@@ -858,6 +879,7 @@ mod tests {
         ) -> ImageLayoutSnapshot {
             ImageLayoutSnapshot {
                 block_idx,
+                ordinal: block_idx,
                 ..snap_at(url, natural_top, height)
             }
         }
@@ -1648,6 +1670,8 @@ mod tests {
     fn hit_test_matches_inside_rect_only() {
         let snap = ImageLayoutSnapshot {
             block_idx: 3,
+            ordinal: 0,
+            nested: false,
             alt: "x".into(),
             url: "x.png".into(),
             rect: Rect::new(2, 4, 10, 6),
@@ -1673,6 +1697,8 @@ mod tests {
     fn snap_with_top(natural_top: isize, width: u16, height: u16) -> ImageLayoutSnapshot {
         ImageLayoutSnapshot {
             block_idx: 0,
+            ordinal: 0,
+            nested: false,
             alt: "mermaid diagram".into(),
             url: "diagram-mermaid-deadbeef".into(),
             rect: Rect {

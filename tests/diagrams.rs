@@ -438,3 +438,103 @@ fn mermaid_live_html_export_falls_back_on_unparseable_input() {
         "export should have emitted either fallback or figure:\n{html}"
     );
 }
+
+// ── Figures inside containers ─────────────────────────────────────────────
+
+/// An image, a diagram and a formula inside one quote.
+const QUOTED_FIGURES: &str = "\
+> ![first](a.png)
+>
+> ```mermaid
+> graph TD; A-->B
+> ```
+>
+> $$
+> x^2
+> $$
+";
+
+fn container_state(text: &str, mode: Mode) -> EditorState {
+    let theme: &'static Theme = Box::leak(Box::new(Theme::default()));
+    let mut st = EditorState::new(Buffer::from_str(text), theme);
+    st.mode = mode;
+    st
+}
+
+fn row_texts(st: &EditorState) -> Vec<String> {
+    st.parsed
+        .lines
+        .iter()
+        .map(|l| l.spans.iter().map(|s| s.content.as_ref()).collect())
+        .collect()
+}
+
+#[test]
+fn figures_inside_a_quote_promote_with_their_own_rows() {
+    let st = container_state(QUOTED_FIGURES, Mode::Preview);
+    let images = &st.parsed.image_blocks;
+    assert_eq!(images.len(), 3, "{images:?}");
+    for (ordinal, (info, line)) in images.iter().zip([0, 2, 6]).enumerate() {
+        assert!(info.nested);
+        assert!(info.inset > 0, "behind the quote's prefix");
+        assert_eq!(info.lines.start, line);
+        assert!(!info.rows.is_empty());
+        // Every row the image reserves is its own, inside the quote's.
+        for row in info.rows.clone() {
+            assert_eq!(st.parsed.row_origins()[row].image, Some(ordinal as u32));
+        }
+    }
+    assert!(images[1].source.is_some() && images[2].source.is_some());
+    // The quote holds them all, so no block-level image rule applies to it.
+    let block = images[0].block_idx;
+    assert!(!st.parsed.is_image_block(block));
+    assert!(!st.parsed.is_diagram_reveal_block(block));
+}
+
+#[test]
+fn an_image_in_a_list_or_quote_paints_behind_its_prefix() {
+    let st = container_state("- ![a](a.png)\n\n> ![b](b.png)\n", Mode::Preview);
+    let images = &st.parsed.image_blocks;
+    assert_eq!(images.len(), 2);
+    assert!(images.iter().all(|i| i.nested && i.inset > 0), "{images:?}");
+    // Tall enough for both images' reserved rows.
+    let area = ratatui::layout::Rect::new(0, 0, 80, 200);
+    let snaps = edamame::ui::image_view::build_snapshots(&st, area, 0);
+    assert_eq!(snaps.len(), 2);
+    for (snap, info) in snaps.iter().zip(images) {
+        assert_eq!(snap.rect.x as usize, info.inset);
+        assert_eq!(snap.rect.width as usize, 80 - info.inset);
+    }
+    assert_ne!(snaps[0].ordinal, snaps[1].ordinal);
+}
+
+/// With the cursor on a nested figure, the parse leaves it as its source, so it reveals line by
+/// line like the rest of its container; leaving it promotes it again.
+#[test]
+fn the_cursor_on_a_nested_figure_holds_it_as_source() {
+    let mut st = container_state(&format!("intro\n\n{QUOTED_FIGURES}"), Mode::Rendered);
+    st.place_cursor(st.buffer.line_to_char(5));
+    st.cursor_block_entered_at = None;
+    assert!(st.sync_image_reveal(), "the hold re-parses");
+    assert_eq!(st.parsed.held_figure, Some(4..7));
+    assert_eq!(
+        st.parsed.image_blocks.len(),
+        2,
+        "the diagram is a code block again"
+    );
+    assert!(row_texts(&st).iter().any(|r| r.contains("graph TD")));
+    // Moving within it keeps the hold without another parse.
+    st.place_cursor(st.buffer.line_to_char(6));
+    assert!(!st.sync_image_reveal());
+    // Leaving it lets go.
+    st.place_cursor(0);
+    assert!(st.sync_image_reveal());
+    assert_eq!(st.parsed.held_figure, None);
+    assert_eq!(st.parsed.image_blocks.len(), 3);
+}
+
+#[test]
+fn stacked_formulas_in_a_container_stay_a_paragraph() {
+    let st = container_state("> $$a$$\n> $$b$$\n", Mode::Preview);
+    assert!(st.parsed.image_blocks.is_empty());
+}

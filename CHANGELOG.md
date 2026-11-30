@@ -8,6 +8,10 @@ Contributors: see [docs/dev/releasing.md](docs/dev/releasing.md) for how these n
 
 ## [Unreleased]
 
+### Added
+
+- Images, Mermaid diagrams and single `$$` formulas inside list items, quotes and footnotes render as pictures, as they do at the top level. Before, an image there showed as a placeholder and a diagram as its code.
+
 ### Changed
 
 - Math: `\tag{...}` labels are now set as text, as in KaTeX, so `\tag{A}` is upright. Write math in a tag as `\tag{$x^2$}` rather than `\tag{x^2}`.

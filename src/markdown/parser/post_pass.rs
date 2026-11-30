@@ -5,6 +5,7 @@
 //! [`SrcLines`] across.
 
 use std::borrow::Cow;
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::ops::Range;
 
@@ -12,19 +13,111 @@ use crate::diagram::DiagramSource;
 use crate::markdown::ast::{to_u32, Block, Inline, SrcLines};
 use crate::markdown::html_comment;
 
-/// Collapse a `Block::Paragraph` whose only substantive inline is an `Inline::Image` into
-/// a `Block::ImageBlock`.  `real_ranges` is untouched — the promotion removes no blocks;
-/// the parameter exists for symmetry with [`attach_trailing_tui_columns_comments`].
-pub fn promote_image_paragraphs(
-    blocks: &mut [Block],
-    _real_ranges: Option<&mut Vec<Range<usize>>>,
+// ── Figures inside containers ─────────────────────────────────────────────
+//
+// An image, a diagram or a `$$` formula promotes at any depth: inside a list item, a quote or a
+// footnote as well as at the top level.  A top-level figure reveals as a block of its own when
+// the cursor enters it (`EditorState::image_reveal`); a nested one is instead left unpromoted
+// while the cursor is on it ([`Hold`]), so it shows as its source and reveals line by line like
+// the rest of its container.
+
+/// The nested figure the cursor is revealing, which a promotion pass leaves as its source: the
+/// leaf of top-level block `block` covering block-relative line `line`.
+#[derive(Clone, Copy)]
+pub struct Hold<'a> {
+    pub block: usize,
+    pub line: u32,
+    /// The block's first source line, absolute.
+    pub base: usize,
+    /// The absolute source lines of the figure a pass found there and left.
+    pub held: &'a Cell<Option<Range<usize>>>,
+}
+
+impl<'a> Hold<'a> {
+    /// The hold on absolute source line `line`, given the top-level blocks' current `ranges`
+    /// and the source's `line_starts`.
+    pub fn locate(
+        line: usize,
+        ranges: &[Range<usize>],
+        line_starts: &[usize],
+        held: &'a Cell<Option<Range<usize>>>,
+    ) -> Option<Self> {
+        let line_of = |byte: usize| {
+            line_starts
+                .partition_point(|&s| s <= byte)
+                .saturating_sub(1)
+        };
+        let block = ranges.iter().position(|r| {
+            r.start <= line_starts.get(line).copied().unwrap_or(usize::MAX)
+                && line_of(r.end.saturating_sub(1).max(r.start)) >= line
+        })?;
+        let base = line_of(ranges[block].start);
+        Some(Self {
+            block,
+            line: to_u32(line.checked_sub(base)?),
+            base,
+            held,
+        })
+    }
+
+    /// The hold, when it is inside top-level block `i`.
+    fn in_block(hold: Option<Self>, i: usize) -> Option<Self> {
+        hold.filter(|h| h.block == i)
+    }
+}
+
+/// Promote, with `promote`, every leaf of the containers in `block` that `candidate` accepts, at
+/// any depth, except one covering the held line, which is left and recorded as held.
+fn promote_in_containers(
+    block: &mut Block,
+    hold: Option<Hold<'_>>,
+    candidate: &impl Fn(&Block) -> bool,
+    promote: &mut impl FnMut(&mut Block),
 ) {
-    for block in blocks.iter_mut() {
+    for_each_child_list(block, |children| {
+        for child in children.iter_mut() {
+            if matches!(
+                child,
+                Block::BlockQuote { .. } | Block::FootnoteDefinition { .. } | Block::List { .. }
+            ) {
+                promote_in_containers(child, hold, candidate, promote);
+                continue;
+            }
+            if !candidate(child) {
+                continue;
+            }
+            if let Some(hold) = hold {
+                let span = child.span();
+                if span.contains(&hold.line) {
+                    let base = hold.base;
+                    hold.held
+                        .set(Some(base + span.start as usize..base + span.end as usize));
+                    continue;
+                }
+            }
+            promote(child);
+        }
+    });
+}
+
+/// Collapse a `Block::Paragraph` whose only substantive inline is an `Inline::Image` into
+/// a `Block::ImageBlock`, at any depth (but the [`Hold`]'s).  In place, so the top-level ranges
+/// stay 1:1.
+pub fn promote_image_paragraphs(blocks: &mut [Block], hold: Option<Hold<'_>>) {
+    let candidate = |block: &Block| matches!(block, Block::Paragraph { inlines, .. } if extract_lone_image(inlines).is_some());
+    let mut promote = |block: &mut Block| {
         if let Block::Paragraph { inlines, src } = block {
             if let Some((alt, url)) = extract_lone_image(inlines) {
                 let src = std::mem::take(src);
                 *block = Block::ImageBlock { alt, url, src };
             }
+        }
+    };
+    for (i, block) in blocks.iter_mut().enumerate() {
+        if candidate(block) {
+            promote(block);
+        } else {
+            promote_in_containers(block, Hold::in_block(hold, i), &candidate, &mut promote);
         }
     }
 }
@@ -39,21 +132,28 @@ pub fn promote_image_paragraphs(
 /// [`crate::document::ParsedDoc::build_with_overrides`], so `parse`'s other consumers
 /// still see the raw code block.
 pub fn promote_diagram_code_blocks(blocks: &mut [Block]) -> HashMap<String, DiagramSource> {
+    promote_diagram_fences(blocks, None)
+}
+
+/// [`promote_diagram_code_blocks`], at any depth but the [`Hold`]'s.
+pub fn promote_diagram_fences(
+    blocks: &mut [Block],
+    hold: Option<Hold<'_>>,
+) -> HashMap<String, DiagramSource> {
     let mut sources = HashMap::new();
-    for block in blocks.iter_mut() {
-        let is_mermaid = matches!(
+    let candidate = |block: &Block| {
+        matches!(
             block,
             Block::CodeBlock { language: Some(lang), .. } if lang.eq_ignore_ascii_case("mermaid")
-        );
-        if !is_mermaid {
-            continue;
-        }
+        )
+    };
+    let mut promote = |block: &mut Block| {
         let placeholder = Block::HorizontalRule {
             src: SrcLines::default(),
         };
         let Block::CodeBlock { content, src, .. } = std::mem::replace(block, placeholder) else {
-            // Unreachable per the matcher above; a safe fallback rather than a panic.
-            continue;
+            // Unreachable per `candidate`; a safe fallback rather than a panic.
+            return;
         };
         let source = DiagramSource::Mermaid(content);
         let url = crate::diagram::synthetic_url(&source);
@@ -63,6 +163,13 @@ pub fn promote_diagram_code_blocks(blocks: &mut [Block]) -> HashMap<String, Diag
             url,
             src,
         };
+    };
+    for (i, block) in blocks.iter_mut().enumerate() {
+        if candidate(block) {
+            promote(block);
+        } else {
+            promote_in_containers(block, Hold::in_block(hold, i), &candidate, &mut promote);
+        }
     }
     sources
 }
@@ -140,12 +247,41 @@ pub fn reconstruct_broken_display_math(
 /// rewritten to stay 1:1 with `blocks`.  Paragraphs mixing math with other inlines are left alone.
 /// Called from [`crate::document::ParsedDoc::build_with_overrides`] only — not [`super::parse`] —
 /// like [`promote_diagram_code_blocks`], so other `parse` consumers keep seeing the paragraph.
+///
+/// Inside a container a paragraph of exactly one formula promotes too (but the [`Hold`]'s),
+/// keeping its own [`SrcLines`]; stacked formulas there stay a paragraph.
 pub fn promote_display_math_paragraphs(
     blocks: &mut Vec<Block>,
     real_ranges: &mut Vec<Range<usize>>,
     source: &str,
+    hold: Option<Hold<'_>>,
 ) -> HashMap<String, DiagramSource> {
     let mut sources = HashMap::new();
+    // Nested first, while `blocks` is still 1:1 with the ranges the hold was located in.
+    let candidate = |block: &Block| {
+        matches!(block, Block::Paragraph { inlines, .. }
+            if collect_display_math_only(inlines).is_some_and(|f| f.len() == 1))
+    };
+    let mut promote = |block: &mut Block| {
+        let Block::Paragraph { inlines, src } = block else {
+            return;
+        };
+        let Some(&[formula]) = collect_display_math_only(inlines).as_deref() else {
+            return;
+        };
+        let diagram_source = DiagramSource::Latex(formula.to_owned());
+        let url = crate::diagram::synthetic_url(&diagram_source);
+        sources.insert(url.clone(), diagram_source);
+        let src = std::mem::take(src);
+        *block = Block::ImageBlock {
+            alt: "math".to_string(),
+            url,
+            src,
+        };
+    };
+    for (i, block) in blocks.iter_mut().enumerate() {
+        promote_in_containers(block, Hold::in_block(hold, i), &candidate, &mut promote);
+    }
     let mut out: Vec<Block> = Vec::with_capacity(blocks.len());
     let mut out_ranges: Vec<Range<usize>> = Vec::with_capacity(real_ranges.len());
     for (block, range) in blocks.drain(..).zip(real_ranges.drain(..)) {

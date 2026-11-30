@@ -814,8 +814,9 @@ fn in_one_diagram_block(state: &EditorState, a: usize, b: usize) -> bool {
     a_block == block(b) && a_block.is_some_and(|idx| state.parsed.is_diagram_reveal_block(idx))
 }
 
-/// Index of the image block whose reserved rendered lines contain doc-relative `row` (scroll
-/// applied), if any.
+/// Index of the top-level image block whose reserved rendered lines contain doc-relative `row`
+/// (scroll applied), if any.  A nested image is a run of chrome rows inside its container, where
+/// a click places the cursor on the image's line like any other.
 fn image_block_at_click(state: &EditorState, row: usize, viewport_width: usize) -> Option<usize> {
     if state.parsed.image_blocks.is_empty() {
         return None;
@@ -826,13 +827,7 @@ fn image_block_at_click(state: &EditorState, row: usize, viewport_width: usize) 
         .parsed
         .image_blocks
         .iter()
-        .find(|info| {
-            state
-                .parsed
-                .source_map
-                .rendered_lines_for_block(info.block_idx)
-                .contains(&line_idx)
-        })
+        .find(|info| !info.nested && info.rows.contains(&line_idx))
         .map(|info| info.block_idx)
 }
 

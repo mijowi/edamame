@@ -36,9 +36,9 @@ pub const CODE_PAD_COLS: usize = 1;
 ///
 /// The ordinal is what separates two blocks carrying the same URL (one image
 /// repeated in a header and a footer).  It matches the index into
-/// `ParsedDoc::image_blocks`: both count `Block::ImageBlock`s in document order
-/// over the same block list, and the promotions that create one act on
-/// top-level blocks only, so no nested image block can shift the count.
+/// `ParsedDoc::image_blocks`: both count `Block::ImageBlock`s in document order,
+/// nested ones included, over the same block list.  A block holding an image is
+/// never served from the render cache, whose hit would skip the count.
 pub type ImageRowOverride<'t> = &'t dyn Fn(&str, usize) -> Option<usize>;
 
 /// Converts a `Vec<Block>` AST into a `Vec<Line<'static>>` ready for ratatui.
@@ -227,10 +227,11 @@ impl<'t> Renderer<'t> {
         for block in blocks {
             let before = rows.len();
             // ImageBlock row counts track the decode cache, which changes
-            // without the AST changing — never cache them.  Cheap-to-render
+            // without the AST changing, and a cache hit would skip the image
+            // ordinals the walk counts — never cache a block holding one.  Cheap-to-render
             // blocks bypass the cache too: a hash + line-clone costs more than
             // re-rendering them (#35 §2, `is_cache_worthy`).
-            if matches!(block, Block::ImageBlock { .. }) || !is_cache_worthy(block) {
+            if !is_cache_worthy(block) || holds_image(block) {
                 self.render_block(block, &mut rows, "", true);
             } else {
                 // One hash per block per build: each `Block` hash walks a deep value.
@@ -558,6 +559,7 @@ impl<'t> Renderer<'t> {
                 lines: Some(line..end),
                 cols: super::row_origin::ColOrigin::Chrome,
                 hang: 0,
+                image: Some(to_u32(ordinal)),
             }
         };
         out.push(placeholder, origin(0));
@@ -591,6 +593,7 @@ impl<'t> Renderer<'t> {
                 lines: Some(src.first..line_at(src, text_lines)),
                 cols: super::row_origin::ColOrigin::Chrome,
                 hang: 0,
+                image: None,
             };
             if self.try_render_h1_big(inlines, &glyph_origin, &rule_origin, out) {
                 return;
@@ -1627,6 +1630,18 @@ enum CodeCols {
 /// The block-relative line of `src`'s `k`th line.
 fn line_at(src: &SrcLines, k: usize) -> u32 {
     src.first.saturating_add(to_u32(k))
+}
+
+/// Whether `block` is or holds a `Block::ImageBlock`, at any depth.
+pub(crate) fn holds_image(block: &Block) -> bool {
+    match block {
+        Block::ImageBlock { .. } => true,
+        Block::BlockQuote { blocks, .. } | Block::FootnoteDefinition { blocks, .. } => {
+            blocks.iter().any(holds_image)
+        }
+        Block::List { items, .. } => items.iter().flat_map(|i| &i.blocks).any(holds_image),
+        _ => false,
+    }
 }
 
 /// A verbatim row showing `src`'s `k`th line behind `prefix_cells` of prefix; chrome when the

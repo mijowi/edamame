@@ -154,24 +154,16 @@ pub(super) fn link_at_rendered_pos(
         .map(|earlier| link_run_ranges(earlier, theme).len())
         .sum();
 
-    // Slice the block out of the rope rather than `Buffer::contents()`: this runs on every
-    // mouse-move over a link run, and materializing the document is O(document) per report.
-    // The App flushes the parse before mouse dispatch, so `unwrap_or_default` is defensive.
-    let block_src = state
-        .buffer
-        .byte_slice_to_string(
-            block_range.start,
-            block_range.end.min(state.buffer.len_bytes()),
-        )
-        .unwrap_or_default();
+    // The parse's own block, not a re-parse of its source: the runs must pair with the rows this
+    // parse rendered, which a re-parse can't reproduce (a nested figure the cursor holds as
+    // source, a diagram or formula only the full build promotes).
+    let block = state.parsed.real_block_for_byte(block_range.start)?;
     let mut runs_in_block: Vec<LinkRun> = Vec::new();
-    for block in &crate::markdown::parse(&block_src) {
-        crate::ui::link_view::collect_link_runs_from_block_public(
-            block,
-            state.parsed.reflow_paragraphs,
-            &mut runs_in_block,
-        );
-    }
+    crate::ui::link_view::collect_link_runs_from_block_public(
+        block,
+        state.parsed.reflow_paragraphs,
+        &mut runs_in_block,
+    );
     match runs_in_block.into_iter().nth(preceding + run_in_line)? {
         LinkRun::Link { url, title } => Some((url, title)),
         LinkRun::ImagePlaceholder => None,

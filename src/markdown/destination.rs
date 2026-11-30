@@ -217,11 +217,8 @@ graph TD; A-->B
                 panic!("{dest:?} did not parse as one list: {blocks:?}");
             };
             match items[0].blocks.as_slice() {
-                [Block::Paragraph { inlines, .. }] => match inlines.as_slice() {
-                    [Inline::Image { url, .. }] => assert_eq!(url, dest, "source was {src:?}"),
-                    other => panic!("{dest:?} is not one image: {other:?}"),
-                },
-                other => panic!("{dest:?} is not one paragraph: {other:?}"),
+                [Block::ImageBlock { url, .. }] => assert_eq!(url, dest, "source was {src:?}"),
+                other => panic!("{dest:?} is not one image: {other:?}"),
             }
         }
     }

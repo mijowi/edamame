@@ -254,6 +254,10 @@ pub struct EditorState {
     /// Live-preview scratch for a column-resize drag: the table at `table_byte_start` renders
     /// with these widths without the buffer being touched.  Cleared on commit or cancel.
     pub live_table_widths: Option<(usize, Vec<Option<usize>>)>,
+    /// The source line of the nested figure (an image, diagram or `$$` formula inside a list,
+    /// quote or footnote) the cursor is revealing, which the parse leaves as its source.  The
+    /// nested counterpart of [`Self::image_reveal`]; kept by [`Self::sync_image_reveal`].
+    pub figure_hold: Option<usize>,
     /// From `config.table.row_striping`; re-read on every `refresh_parsed`.
     pub row_striping: bool,
     /// From `config.editor.big_h1`; re-read on every `refresh_parsed`.
@@ -457,6 +461,7 @@ impl EditorState {
             diagrams_enabled: true,
             parsed_version: 0,
             live_table_widths: None,
+            figure_hold: None,
             row_striping: false,
             big_h1: false,
             // Off here, like `big_h1`: "on by default" is carried by `EditorConfig::default()`
@@ -1042,7 +1047,7 @@ impl EditorState {
         // Reflow applies per `want_reflow`.  It rides in `RenderSettings`, so a mode switch that
         // changes it clears the render cache; `sync_reflow_for_mode` triggers the reparse.
         let reflow_paragraphs = self.want_reflow();
-        self.parsed = ParsedDoc::build_with_overrides(
+        self.parsed = ParsedDoc::build_with_hold(
             &content,
             self.theme,
             self.preserve_blank_lines,
@@ -1056,6 +1061,7 @@ impl EditorState {
             self.diagrams_enabled,
             reflow_paragraphs,
             Some(&mut self.render_cache),
+            self.figure_hold,
         );
         self.parsed_reflow = reflow_paragraphs;
         self.parsed_version = self.parsed_version.wrapping_add(1);

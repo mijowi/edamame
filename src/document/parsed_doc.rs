@@ -1,4 +1,4 @@
-use std::cell::{OnceCell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::HashMap;
 use std::ops::Range;
 
@@ -13,20 +13,35 @@ use crate::document::visual_cache::VisualRowCache;
 use crate::document::wrap::Indent;
 use crate::document::SourceMap;
 use crate::markdown::ast::to_u32;
+use crate::markdown::renderer::holds_image;
+use crate::markdown::SrcLines;
 use crate::markdown::{
     attach_nested_tui_columns_comments, attach_trailing_tui_columns_comments, heading_slug_text,
-    parse_document, promote_diagram_code_blocks, promote_display_math_paragraphs,
-    promote_html_comments, promote_image_paragraphs, reconstruct_broken_display_math,
-    split_display_math_paragraphs, Block, ImageRowOverride, RefLabels, RenderCache, Renderer,
-    RowOrigin,
+    parse_document, promote_diagram_fences, promote_display_math_paragraphs, promote_html_comments,
+    promote_image_paragraphs, reconstruct_broken_display_math, split_display_math_paragraphs,
+    Block, Hold, ImageRowOverride, RefLabels, RenderCache, Renderer, RowOrigin,
 };
 
 /// Metadata for one `Block::ImageBlock`, for the image loader and placeholder.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct ImageBlockInfo {
-    /// Index in the `SourceMap`'s virtual-block space — feed it to
-    /// `source_map.rendered_lines_for_block` for the rows this image reserves.
+    /// Index in the `SourceMap`'s virtual-block space of the top-level block holding the
+    /// image: the image itself, or the container (list, quote, footnote) it is nested in
+    /// ([`nested`](Self::nested)).
     pub block_idx: usize,
+    /// The rendered lines the image reserves: its block's, or for a nested image the rows inside
+    /// its container's.
+    pub rows: Range<usize>,
+    /// Cells of container prefix (quote bars, list indent) left of the image's rows: where it
+    /// paints from.  0 at the top level.
+    pub inset: usize,
+    /// The image's source lines, absolute.
+    pub lines: Range<usize>,
+    /// Inside a container, not a top-level block of its own.  Only a top-level image is its own
+    /// cursor block, so the block-level image rules (whole-block reveal, the math preview band,
+    /// the click-to-reveal target) apply to it alone; a nested one reveals by being left
+    /// unpromoted (`ParsedDoc::build_with_hold`'s `hold_line`).
+    pub nested: bool,
     pub alt: String,
     pub url: String,
     /// `Some` when promoted from a fenced diagram code block.  The App decode worker
@@ -75,9 +90,13 @@ pub struct ParsedDoc {
     /// inserts inter-block gap lines.  `RenderedView` uses it to keep gap lines out of the
     /// cursor block's raw replacement region.
     per_block_own: Vec<usize>,
-    /// Every `Block::ImageBlock`, in document order, so the decode-dispatch scan and the
-    /// paint pass don't each walk the block list.
+    /// Every `Block::ImageBlock`, in document order, nested ones included, so the
+    /// decode-dispatch scan and the paint pass don't each walk the block list.  The index is the
+    /// image's ordinal, as the renderer and `ImageRowOverride` count it.
     pub image_blocks: Vec<ImageBlockInfo>,
+    /// The source lines of the nested figure the build left unpromoted at its `hold_line`, for
+    /// the cursor's reveal.
+    pub held_figure: Option<Range<usize>>,
     /// [`gfm_slug`] → rendered-line index for every top-level heading, collisions suffixed by
     /// [`uniquify_slug`].  Read through [`heading_line`](Self::heading_line).  A heading with
     /// an empty slug takes its count but no entry, so `#` can't name it.
@@ -177,6 +196,42 @@ impl ParsedDoc {
         row_striping: bool,
         viewport_width: usize,
         big_h1: bool,
+        syntax_highlighting: bool,
+        promote_diagrams: bool,
+        reflow_paragraphs: bool,
+        render_cache: Option<&mut RenderCache>,
+    ) -> Self {
+        Self::build_with_hold(
+            source,
+            theme,
+            preserve_blank_lines,
+            image_max_height,
+            live_table_widths,
+            image_row_override,
+            row_striping,
+            viewport_width,
+            big_h1,
+            syntax_highlighting,
+            promote_diagrams,
+            reflow_paragraphs,
+            render_cache,
+            None,
+        )
+    }
+
+    /// [`Self::build_with_overrides`], leaving the nested figure on source line `hold_line`
+    /// unpromoted: the one the cursor is revealing.
+    #[allow(clippy::too_many_arguments)]
+    pub fn build_with_hold(
+        source: &str,
+        theme: &Theme,
+        preserve_blank_lines: bool,
+        image_max_height: usize,
+        live_table_widths: Option<&(usize, Vec<Option<usize>>)>,
+        image_row_override: Option<ImageRowOverride>,
+        row_striping: bool,
+        viewport_width: usize,
+        big_h1: bool,
         // When false, code-block bodies are the single-span lines they were before
         // highlighting existed.
         syntax_highlighting: bool,
@@ -189,6 +244,10 @@ impl ParsedDoc {
         // Block-level render memoization, so unchanged blocks reuse their rendered lines.
         // `None` (tests, one-shot builds) renders everything from scratch.
         render_cache: Option<&mut RenderCache>,
+        // The source line of the nested figure (an image, diagram or `$$` formula inside a
+        // container) the cursor is revealing: left unpromoted, so it shows as its source.
+        // See `parser::post_pass::Hold`.
+        hold_line: Option<usize>,
     ) -> Self {
         // Blocks and their byte ranges from one pulldown-cmark pass, 1:1 until the
         // `tui-columns` merge below.  That merge MUST run before the live-widths override:
@@ -211,7 +270,11 @@ impl ParsedDoc {
         attach_nested_tui_columns_comments(&mut blocks);
         // Image-only paragraphs become `Block::ImageBlock` so the renderer reserves
         // multi-row space for the graphics overlay.  In place, so alignment stays 1:1.
-        promote_image_paragraphs(&mut blocks, Some(&mut real_ranges));
+        let held = Cell::new(None);
+        let hold = |ranges: &[Range<usize>]| {
+            hold_line.and_then(|line| Hold::locate(line, ranges, &parse.line_starts, &held))
+        };
+        promote_image_paragraphs(&mut blocks, hold(&real_ranges));
         // Rescue a `$$...$$` block whose interior LaTeX pulldown refused to close (an unbalanced
         // brace mid-typing): rebuild the display-math inline so it promotes like any other formula
         // instead of collapsing to prose and losing its reserved rows.  Runs in both branches so
@@ -224,11 +287,13 @@ impl ParsedDoc {
         // `promote_diagrams`: mermaid and display math share one consent switch, so a user who
         // declined keeps seeing the original source rather than a placeholder they can't render.
         let diagram_sources = if promote_diagrams {
-            let mut sources = promote_diagram_code_blocks(&mut blocks);
+            let mut sources = promote_diagram_fences(&mut blocks, hold(&real_ranges));
+            let math_hold = hold(&real_ranges);
             sources.extend(promote_display_math_paragraphs(
                 &mut blocks,
                 &mut real_ranges,
                 source,
+                math_hold,
             ));
             sources
         } else {
@@ -327,15 +392,6 @@ impl ParsedDoc {
             let idx = all_original.len();
             all_original.push(real_ranges[i].clone());
             all_per_block_own.push(count);
-            if let Block::ImageBlock { alt, url, .. } = &blocks[i] {
-                let source = diagram_sources.get(url).cloned();
-                image_blocks.push(ImageBlockInfo {
-                    block_idx: idx,
-                    alt: alt.clone(),
-                    url: url.clone(),
-                    source,
-                });
-            }
             if let Block::Heading { inlines, .. } = &blocks[i] {
                 let text = heading_slug_text(inlines, &parse.footnote_numbers);
                 let slug = uniquify_slug(&gfm_slug(&text), &mut anchor_counts);
@@ -348,12 +404,26 @@ impl ParsedDoc {
             if let Block::FootnoteDefinition { label, .. } = &blocks[i] {
                 footnote_anchors.insert(label.clone(), lines.len());
             }
+            let first_row = lines.len();
             for _ in 0..count {
                 if let Some((line, origin)) = rendered_iter.next() {
                     lines.push(line);
                     row_origins.push(origin);
                     rendered_to_block.push(idx);
                 }
+            }
+            if holds_image(&blocks[i]) {
+                collect_images(
+                    &blocks[i],
+                    &ImageCtx {
+                        block_idx: idx,
+                        first_row,
+                        origins: &row_origins[first_row..],
+                        base_line: line_of(&parse.line_starts, real_ranges[i].start),
+                        sources: &diagram_sources,
+                    },
+                    &mut image_blocks,
+                );
             }
 
             let content_end = content_end_of_block(source, &real_ranges[i]);
@@ -442,6 +512,7 @@ impl ParsedDoc {
             real_ranges,
             per_block_own: all_per_block_own,
             image_blocks,
+            held_figure: held.take(),
             heading_anchors,
             footnote_anchors,
             visual_rows: RefCell::new(Vec::new()),
@@ -554,7 +625,7 @@ impl ParsedDoc {
     }
 
     /// The post-processed [`Block`] holding source `line`, and the line its original range
-    /// starts on, which its block-relative positions ([`SrcLines`](crate::markdown::SrcLines))
+    /// starts on, which its block-relative positions ([`SrcLines`])
     /// count from.  `None` on a blank line, as [`Self::real_block_for_byte`].
     pub fn real_block_at_line(&self, line: usize) -> Option<(&Block, usize)> {
         let byte = self.line_start_byte(line);
@@ -571,17 +642,15 @@ impl ParsedDoc {
     /// share the fenced-code "reveal the entire raw source on cursor entry" affordance,
     /// which several call sites special-case; the rule lives here.
     pub fn is_mermaid_block(&self, block_idx: usize) -> bool {
-        self.image_blocks.iter().any(|info| {
-            info.block_idx == block_idx && matches!(info.source, Some(DiagramSource::Mermaid(_)))
-        })
+        self.top_level_image(block_idx)
+            .is_some_and(|info| matches!(info.source, Some(DiagramSource::Mermaid(_))))
     }
 
     /// True when `block_idx` is a synthetic image block promoted from a `$$...$$` display-math
     /// paragraph (see `promote_display_math_paragraphs`).
     pub fn is_latex_block(&self, block_idx: usize) -> bool {
-        self.image_blocks.iter().any(|info| {
-            info.block_idx == block_idx && matches!(info.source, Some(DiagramSource::Latex(_)))
-        })
+        self.top_level_image(block_idx)
+            .is_some_and(|info| matches!(info.source, Some(DiagramSource::Latex(_))))
     }
 
     /// Rows of the live math-preview band above the revealed raw source for `block_idx`, or `0`
@@ -601,12 +670,11 @@ impl ParsedDoc {
     /// row swaps to its raw-source line 1:1), so the raw-reveal bookkeeping (timer, drag
     /// suppression, click/row mapping) treats them alike.  Ordinary images stay on the generic path.
     pub fn is_diagram_reveal_block(&self, block_idx: usize) -> bool {
-        self.image_blocks.iter().any(|info| {
-            info.block_idx == block_idx
-                && matches!(
-                    info.source,
-                    Some(DiagramSource::Mermaid(_)) | Some(DiagramSource::Latex(_))
-                )
+        self.top_level_image(block_idx).is_some_and(|info| {
+            matches!(
+                info.source,
+                Some(DiagramSource::Mermaid(_)) | Some(DiagramSource::Latex(_))
+            )
         })
     }
 
@@ -614,9 +682,15 @@ impl ParsedDoc {
     /// more rendered rows than it has source lines; their origins pin each to a source line
     /// (see `row_map::line_for_row`), and `rendered_view::paint` skips a real image's rows.
     pub fn is_image_block(&self, block_idx: usize) -> bool {
+        self.top_level_image(block_idx).is_some()
+    }
+
+    /// The image that block `block_idx` is: a top-level image block's, never a container's
+    /// nested images (see [`ImageBlockInfo::nested`]).
+    pub fn top_level_image(&self, block_idx: usize) -> Option<&ImageBlockInfo> {
         self.image_blocks
             .iter()
-            .any(|info| info.block_idx == block_idx)
+            .find(|info| !info.nested && info.block_idx == block_idx)
     }
 
     // ── Row column map cache ──────────────────────────────────────────────
@@ -833,6 +907,80 @@ fn set_table_widths_at(
         } if src.first == line => *user_widths = Some(widths.to_vec()),
         _ => {}
     }
+}
+
+/// One top-level block's frame for [`collect_images`].
+struct ImageCtx<'a> {
+    block_idx: usize,
+    /// The block's first rendered line, and the origins from it on.
+    first_row: usize,
+    origins: &'a [RowOrigin],
+    /// The block's first source line, its relative lines' anchor.
+    base_line: usize,
+    sources: &'a HashMap<String, DiagramSource>,
+}
+
+/// [`ImageBlockInfo`] for every image in `block`, in the renderer's order, appended to `out`,
+/// whose length is the next image's ordinal.  Each image's rows are the ones whose origin names
+/// its ordinal: the block's own for a top-level image, a run inside its container's for a nested
+/// one.
+fn collect_images(block: &Block, ctx: &ImageCtx<'_>, out: &mut Vec<ImageBlockInfo>) {
+    let nested = !matches!(block, Block::ImageBlock { .. });
+    let mut found = Vec::new();
+    find_images(block, &mut found);
+    for (alt, url, src) in found {
+        let ordinal = to_u32(out.len());
+        // An image's rows are one contiguous run.
+        let first = ctx.origins.iter().position(|o| o.image == Some(ordinal));
+        let (rows, inset) = match first {
+            Some(first) => {
+                let run = ctx.origins[first..]
+                    .iter()
+                    .take_while(|o| o.image == Some(ordinal))
+                    .count();
+                let last = first + run - 1;
+                let origin = &ctx.origins[first];
+                (
+                    ctx.first_row + first..ctx.first_row + last + 1,
+                    origin.hang as usize,
+                )
+            }
+            None => (ctx.first_row..ctx.first_row, 0),
+        };
+        let span = src.span();
+        out.push(ImageBlockInfo {
+            block_idx: ctx.block_idx,
+            rows,
+            inset,
+            lines: ctx.base_line + span.start as usize..ctx.base_line + span.end as usize,
+            nested,
+            alt: alt.to_owned(),
+            url: url.to_owned(),
+            source: ctx.sources.get(url).cloned(),
+        });
+    }
+}
+
+/// Every `Block::ImageBlock` in `block`, in document order.
+fn find_images<'a>(block: &'a Block, out: &mut Vec<(&'a str, &'a str, &'a SrcLines)>) {
+    match block {
+        Block::ImageBlock { alt, url, src } => out.push((alt, url, src)),
+        Block::BlockQuote { blocks, .. } | Block::FootnoteDefinition { blocks, .. } => {
+            blocks.iter().for_each(|b| find_images(b, out))
+        }
+        Block::List { items, .. } => items
+            .iter()
+            .flat_map(|i| &i.blocks)
+            .for_each(|b| find_images(b, out)),
+        _ => {}
+    }
+}
+
+/// The source line holding `byte`.
+fn line_of(line_starts: &[usize], byte: usize) -> usize {
+    line_starts
+        .partition_point(|&s| s <= byte)
+        .saturating_sub(1)
 }
 
 /// Every footnote definition's label in `blocks`, containers included.
@@ -1125,7 +1273,7 @@ mod tests {
             vec![Some(0), Some(0), Some(0), None],
         ];
         let (mut promoted, mut ranges) = crate::markdown::parse_raw_with_ranges(src);
-        promote_display_math_paragraphs(&mut promoted, &mut ranges, src);
+        promote_display_math_paragraphs(&mut promoted, &mut ranges, src, None);
         assert!(
             promoted
                 .iter()
