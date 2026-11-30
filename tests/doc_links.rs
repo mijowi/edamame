@@ -23,7 +23,7 @@ use pulldown_cmark::{Event, LinkType, Options, Parser, Tag};
 
 use edamame::config::Theme;
 use edamame::document::ParsedDoc;
-use edamame::editor::link::has_url_scheme;
+use edamame::image::local_path::has_url_scheme;
 
 /// Historical plans: never scanned, and not shipped in the crates.io package (see `exclude` in
 /// `Cargo.toml`), so a link *into* them only resolves in a git checkout.

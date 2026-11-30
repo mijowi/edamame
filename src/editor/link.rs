@@ -3,6 +3,8 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::image::local_path::{classify, resolve_against, Reference};
+
 /// A classified link destination ready for App-level dispatch.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LinkTarget {
@@ -16,7 +18,12 @@ pub enum LinkTarget {
         path: PathBuf,
         fragment: Option<String>,
     },
-    /// In-document `#heading` anchor; `"#"` yields `Anchor("")` and the caller decides.
+    /// A path or `file:` URL naming another machine (`//host/x`, `file://host/x`), refused with
+    /// a notice: on Windows opening it, even checking it exists, offers the server the user's
+    /// credentials ([`Reference::OtherHost`]).
+    OtherHost(String),
+    /// In-document `#heading` anchor; `"#"` yields `Anchor("")` and the caller decides.  A
+    /// destination with no path (`?v=2#intro`) is one too, as in a browser.
     Anchor(String),
     /// Footnote reference `[^label]` (raw label); built by the footnote scanner, not `parse`.
     Footnote(String),
@@ -25,38 +32,22 @@ pub enum LinkTarget {
 }
 
 impl LinkTarget {
-    /// Classify `url`, resolving relative local paths against `base_dir`.  `file://` is a
-    /// local-path hint (mirroring `image::loader::resolve_local_path`), and a one-letter
-    /// "scheme" is a Windows drive letter, not a URL.
+    /// Classify `url`, resolving relative local paths against `base_dir`.  A local path is read
+    /// as the image loader and the HTML export read it ([`classify`]): `file:` URLs included,
+    /// the query dropped and the path percent-decoded (issue #117).  Surrounding whitespace is
+    /// trimmed, as [`classify`] trims it, so a `Url` or `OtherHost` carries what was classified.
     pub fn parse(url: &str, base_dir: Option<&Path>) -> Self {
-        if let Some(fragment) = url.strip_prefix('#') {
-            return LinkTarget::Anchor(fragment.to_owned());
-        }
-
-        if let Some(stripped) = url.strip_prefix("file://") {
-            let (path, fragment) = split_fragment(stripped);
-            return LinkTarget::LocalFile {
-                path: PathBuf::from(path),
-                fragment,
-            };
-        }
-
-        if has_url_scheme(url) {
-            return LinkTarget::Url(url.to_owned());
-        }
-
-        let (path, fragment) = split_fragment(url);
-        let path = PathBuf::from(path);
-        let resolved = if path.is_absolute() {
-            path
-        } else if let Some(dir) = base_dir {
-            dir.join(path)
-        } else {
-            path
-        };
-        LinkTarget::LocalFile {
-            path: resolved,
-            fragment,
+        let url = url.trim();
+        match classify(url) {
+            Reference::Url => LinkTarget::Url(url.to_owned()),
+            Reference::OtherHost => LinkTarget::OtherHost(url.to_owned()),
+            Reference::ThisDocument { fragment } => {
+                LinkTarget::Anchor(fragment.unwrap_or_default().to_owned())
+            }
+            Reference::Local { path, fragment } => LinkTarget::LocalFile {
+                path: resolve_against(path, base_dir),
+                fragment: fragment.map(str::to_owned),
+            },
         }
     }
 
@@ -75,35 +66,6 @@ impl LinkTarget {
             _ => false,
         }
     }
-}
-
-/// Split `path#fragment` at the first `#` (as every Markdown tool does; a `#` in a file name
-/// must be percent-encoded).  An empty fragment becomes `None`.
-fn split_fragment(url: &str) -> (&str, Option<String>) {
-    match url.split_once('#') {
-        Some((path, fragment)) if !fragment.is_empty() => (path, Some(fragment.to_owned())),
-        Some((path, _)) => (path, None),
-        None => (url, None),
-    }
-}
-
-/// True when `url` starts with a multi-character RFC-3986 scheme (one char is a drive letter).
-pub fn has_url_scheme(url: &str) -> bool {
-    let Some((scheme, _rest)) = url.split_once(':') else {
-        return false;
-    };
-    if scheme.len() < 2 {
-        return false;
-    }
-    let valid_first = scheme
-        .chars()
-        .next()
-        .is_some_and(|c| c.is_ascii_alphabetic());
-    let valid_rest = scheme
-        .chars()
-        .skip(1)
-        .all(|c| c.is_ascii_alphanumeric() || c == '+' || c == '-' || c == '.');
-    valid_first && valid_rest
 }
 
 // ─── Tests ───────────────────────────────────────────────────────────────────
@@ -252,6 +214,65 @@ mod tests {
             LinkTarget::LocalFile {
                 path: PathBuf::from("/abs/path.md"),
                 fragment: Some("intro".to_owned()),
+            }
+        );
+    }
+
+    #[test]
+    fn relative_path_is_percent_decoded() {
+        let base = PathBuf::from("/home/user/docs");
+        assert_eq!(
+            LinkTarget::parse("my%20notes.md", Some(&base)),
+            LinkTarget::LocalFile {
+                path: base.join("my notes.md"),
+                fragment: None,
+            }
+        );
+    }
+
+    #[test]
+    fn a_reference_to_another_host_is_refused() {
+        for url in [
+            "//host/share/a.md",
+            "%2F%2Fhost/a.md",
+            "file://host/a.md",
+            r"file:\\host\share\a.md",
+        ] {
+            let base = PathBuf::from("/home/user/docs");
+            assert_eq!(
+                LinkTarget::parse(url, Some(&base)),
+                LinkTarget::OtherHost(url.to_owned())
+            );
+        }
+    }
+
+    #[test]
+    fn surrounding_whitespace_is_trimmed() {
+        assert_eq!(
+            LinkTarget::parse(" https://example.com ", None),
+            LinkTarget::Url("https://example.com".into())
+        );
+        assert_eq!(
+            LinkTarget::parse(" //host/a.md ", None),
+            LinkTarget::OtherHost("//host/a.md".into())
+        );
+    }
+
+    #[test]
+    fn a_destination_without_a_path_is_an_anchor() {
+        let base = PathBuf::from("/home/user/docs");
+        let parse = |url| LinkTarget::parse(url, Some(&base));
+        assert_eq!(parse("?v=2#intro"), LinkTarget::Anchor("intro".into()));
+        assert_eq!(parse("?v=2"), LinkTarget::Anchor(String::new()));
+    }
+
+    #[test]
+    fn a_localhost_file_url_is_local() {
+        assert_eq!(
+            LinkTarget::parse("file://localhost/abs/my%20notes.md#intro", None),
+            LinkTarget::LocalFile {
+                path: PathBuf::from("/abs/my notes.md"),
+                fragment: Some("intro".into()),
             }
         );
     }

@@ -15,6 +15,7 @@ use ratatui::layout::Rect;
 
 use crate::config::RemoteImagePolicy;
 use crate::image::cache::DirectPlacement;
+use crate::image::local_path::{self, Reference};
 use crate::image::svg::{rasterize_svg, SvgError, SvgScaleMode, SvgSizing};
 use crate::image::SlicedProtocol;
 
@@ -80,6 +81,12 @@ pub enum ImageLoadError {
     },
     #[error("unsupported url scheme: {0}")]
     UnsupportedScheme(String),
+    /// A reference to another machine, never opened: see [`Reference::OtherHost`].
+    #[error("image on another host not loaded: {0}")]
+    OtherHost(String),
+    /// A destination with no path (`?v=2`, `#x`): nothing to load.
+    #[error("image destination names no file: {0}")]
+    NoPath(String),
 }
 
 /// HTTP timeout for remote image fetches, so a ghosting server can't hang the worker for
@@ -187,27 +194,18 @@ pub fn is_remote(url: &str) -> bool {
     lower.starts_with("http://") || lower.starts_with("https://")
 }
 
+/// The file a local image `url` names, through [`local_path::classify`] — the reading link
+/// following and the HTML export share, so `my%20pic.png` loads `my pic.png`.  A relative path is
+/// resolved against the document's folder.
 fn resolve_local_path(url: &str, doc_path: Option<&Path>) -> Result<PathBuf, ImageLoadError> {
-    if let Some(stripped) = url.strip_prefix("file://") {
-        return Ok(PathBuf::from(stripped));
-    }
-    if let Some((scheme, _)) = url.split_once(':') {
-        // A bare Windows path ("C:/…") looks like a single-char scheme; don't reject those.
-        let looks_like_scheme = scheme.len() > 1
-            && scheme
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'));
-        if looks_like_scheme {
-            return Err(ImageLoadError::UnsupportedScheme(url.to_owned()));
-        }
-    }
-    let candidate = PathBuf::from(url);
-    if candidate.is_absolute() {
-        return Ok(candidate);
-    }
-    match doc_path.and_then(|p| p.parent()) {
-        Some(parent) => Ok(parent.join(candidate)),
-        None => Ok(candidate),
+    match local_path::classify(url) {
+        Reference::Url => Err(ImageLoadError::UnsupportedScheme(url.to_owned())),
+        Reference::OtherHost => Err(ImageLoadError::OtherHost(url.to_owned())),
+        Reference::ThisDocument { .. } => Err(ImageLoadError::NoPath(url.to_owned())),
+        Reference::Local { path, .. } => Ok(local_path::resolve_against(
+            path,
+            doc_path.and_then(Path::parent),
+        )),
     }
 }
 
@@ -572,6 +570,65 @@ mod tests {
         let loaded =
             resolve(&url, None, RemoteImagePolicy::Never, false, None, None).expect("load");
         assert_eq!(loaded.image.width(), 2);
+    }
+
+    #[test]
+    fn local_path_is_percent_decoded() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::write(dir.path().join("my pic.png"), tiny_png()).expect("write png");
+        let doc = dir.path().join("doc.md");
+        let loaded = resolve(
+            "my%20pic.png",
+            Some(&doc),
+            RemoteImagePolicy::Never,
+            false,
+            None,
+            None,
+        )
+        .expect("load decoded");
+        assert_eq!(loaded.image.width(), 2);
+    }
+
+    #[test]
+    fn file_scheme_path_is_percent_decoded() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let img = dir.path().join("my pic.png");
+        std::fs::write(&img, tiny_png()).expect("write png");
+        let url = format!("file://{}", img.display()).replace(' ', "%20");
+        let loaded =
+            resolve(&url, None, RemoteImagePolicy::Never, false, None, None).expect("load");
+        assert_eq!(loaded.image.width(), 2);
+    }
+
+    #[test]
+    fn a_reference_to_another_host_is_not_opened() {
+        let err = resolve(
+            "%2F%2Fhost/share/x.png",
+            None,
+            RemoteImagePolicy::Never,
+            false,
+            None,
+            None,
+        )
+        .expect_err("network path refused");
+        assert!(matches!(err, ImageLoadError::OtherHost(_)), "{err:?}");
+    }
+
+    /// Not the document's folder, which `doc.parent().join("")` would name.
+    #[test]
+    fn a_destination_without_a_path_loads_nothing() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let doc = dir.path().join("doc.md");
+        let err = resolve(
+            "?v=2",
+            Some(&doc),
+            RemoteImagePolicy::Never,
+            false,
+            None,
+            None,
+        )
+        .expect_err("no path");
+        assert!(matches!(err, ImageLoadError::NoPath(_)), "{err:?}");
     }
 
     #[test]

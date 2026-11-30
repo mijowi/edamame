@@ -21,6 +21,7 @@ The security side of every path here — decode limits, remote consent and SSRF 
 
 ## Decode and encode workers
 
+- **A local image destination is read by `image::local_path::classify`,** the same reading link following and the export use ([link following](link-following.md)): percent-decoded, query and fragment dropped, another host refused. `markdown::escape_destination` is its inverse for the paste flow — it percent-encodes `%`, `#`, `?` and edge whitespace, and backslash-escapes `&` and any `\` the parser would read as an escape — so a pasted image's link names the file just written (`any_relative_file_name_round_trips`, a property test).
 - **Decode happens off the UI thread.** `image::loader` runs in a worker; results arrive as `AppEvent::ImageReady`. Failures are memoized so a reparse won't re-issue a doomed request every frame.
 - **ratatui-image encode uses a second worker.** `ResizeRequest` / `ResizeResponse` route through `AppEvent::ProtocolReady` and a pending-request FIFO; failures still pop the queue so a placeholder stays visible until a later frame re-enqueues. `ThreadProtocol::resize_encode` *moves* the inner `StatefulProtocol` to the worker, so `render()` draws nothing until the response lands, while `ProtocolPair::native_ready` latches on the first successful encode and is never cleared. `paint_native` must therefore gate on `native.protocol_type().is_some()` as well as `native_ready`, falling back to the scratch otherwise; gating on `native_ready` alone leaves a hole where `clear_visible_reserved_rect` just blanked the rect.
 
