@@ -117,6 +117,12 @@ where
     blocks
 }
 
+/// The most containers (quotes, list items, footnote definitions) a block nests in.  Past it, a
+/// further container's markers open nothing: its blocks continue the deepest one's, each at its
+/// true source position.  Every walk over the AST recurses, so without a bound a short
+/// untrusted file (20 000 `>`s) overflows the stack.  No real document comes near it.
+pub const MAX_CONTAINER_DEPTH: usize = 64;
+
 /// [`parse_blocks`], appending to `blocks`: a loose list item parses the rest of its blocks
 /// straight after its first paragraph, without a second vector to copy them out of.
 fn parse_blocks_into<'a, I>(
@@ -126,11 +132,39 @@ fn parse_blocks_into<'a, I>(
 ) where
     I: Iterator<Item = (Event<'a>, Range<usize>)>,
 {
+    if top_level {
+        parse_blocks_at_depth(events, true, blocks);
+    } else {
+        events.in_container(|events| parse_blocks_at_depth(events, false, blocks));
+    }
+}
+
+/// [`parse_blocks_into`] at the stream's current container depth.
+fn parse_blocks_at_depth<'a, I>(
+    events: &mut EventStream<'a, I>,
+    top_level: bool,
+    blocks: &mut Vec<Block>,
+) where
+    I: Iterator<Item = (Event<'a>, Range<usize>)>,
+{
+    let flatten = events.depth() >= MAX_CONTAINER_DEPTH;
+    // Containers opened past the limit, whose `End`s are still to come.
+    let mut flattened = 0usize;
     loop {
         if top_level {
             events.set_base();
         }
         match events.peek() {
+            Some(Event::End(_)) if flattened > 0 => {
+                events.next();
+                flattened -= 1;
+            }
+            Some(Event::Start(
+                Tag::BlockQuote(_) | Tag::List(_) | Tag::Item | Tag::FootnoteDefinition(_),
+            )) if flatten => {
+                events.next();
+                flattened += 1;
+            }
             None | Some(Event::End(_)) => break,
 
             Some(Event::Start(Tag::Paragraph)) => {

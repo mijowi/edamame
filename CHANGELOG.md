@@ -14,6 +14,7 @@ Contributors: see [docs/dev/releasing.md](docs/dev/releasing.md) for how these n
 
 ### Fixed
 
+- A document nesting quotes or lists thousands of levels deep no longer crashes edamame. Nesting past 64 levels stops indenting further.
 - Math: automatic equation numbers of two or more digits now show every digit, `(10)` instead of `(1)`.
 
 ## [0.1.8] - 2026-11-19

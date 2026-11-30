@@ -16,7 +16,7 @@ Document content never reaches a shell or runs as code. Mermaid diagrams and mat
 
 ### Oversized or malformed content is bounded
 
-A document can be crafted to exhaust memory or tie up the CPU — a tiny image file that expands to gigabytes when decoded, for example, or a code block designed to make highlighting crawl. edamame puts limits on images, diagrams, formulas, and code blocks, and anything over a limit is shown in a simpler form rather than processed in full: an image becomes an `[Image: alt text]` placeholder, a diagram or formula is shown as its source, and a code block is shown without colors. Your text is never hidden; you can always read and edit it.
+A document can be crafted to exhaust memory or tie up the CPU — a tiny image file that expands to gigabytes when decoded, for example, or a code block designed to make highlighting crawl. edamame puts limits on images, diagrams, formulas, code blocks, and how deeply quotes and lists nest, and anything over a limit is shown in a simpler form rather than processed in full: an image becomes an `[Image: alt text]` placeholder, a diagram or formula is shown as its source, a code block is shown without colors, and nesting past the limit stops indenting further. Your text is never hidden; you can always read and edit it.
 
 ### Remote images are fetched only with your permission
 

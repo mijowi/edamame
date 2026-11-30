@@ -1257,3 +1257,21 @@ proptest! {
         prop_assert!(widths.windows(2).all(|w| w[0] == w[1]), "{md:?} @ {viewport}: {widths:?}");
     }
 }
+
+/// An untrusted document nesting containers without bound must not overflow the stack: past the
+/// limit, further markers open no level.
+#[test]
+fn deeply_nested_containers_parse_and_render() {
+    use edamame::document::Buffer;
+    use edamame::editor::{EditorState, Mode};
+
+    for src in [
+        ">".repeat(20_000) + " quoted\n",
+        "- ".repeat(20_000) + "item\n",
+    ] {
+        let theme = Box::leak(Box::new(Theme::default()));
+        let mut st = EditorState::new(Buffer::from_str(&src), theme);
+        st.mode = Mode::Rendered;
+        assert!(!st.parsed.lines.is_empty());
+    }
+}

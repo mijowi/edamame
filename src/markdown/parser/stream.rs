@@ -265,6 +265,9 @@ where
     leaf: Option<LeafRec>,
     /// GitHub's footnote numbering, taken from the same events (heading slugs need it).
     footnotes: FootnoteNumbers,
+    /// Containers (quotes, list items, footnote definitions) around the blocks being parsed.
+    /// See [`super::MAX_CONTAINER_DEPTH`].
+    depth: usize,
 }
 
 impl<'s, I> EventStream<'s, I>
@@ -282,6 +285,7 @@ where
             base_line: 0,
             leaf: None,
             footnotes: FootnoteNumbers::default(),
+            depth: 0,
         }
     }
 
@@ -366,6 +370,19 @@ where
             line: self.lines.line_at(range.start),
             range,
         }
+    }
+
+    /// The container depth of the blocks being parsed, while `f` parses a container's children.
+    pub(super) fn in_container<T>(&mut self, f: impl FnOnce(&mut Self) -> T) -> T {
+        self.depth += 1;
+        let out = f(self);
+        self.depth -= 1;
+        out
+    }
+
+    /// How many containers enclose the blocks being parsed.
+    pub(super) fn depth(&self) -> usize {
+        self.depth
     }
 
     // ── Positions ─────────────────────────────────────────────────────────
