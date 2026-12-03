@@ -13,13 +13,13 @@ use crate::document::visual_cache::VisualRowCache;
 use crate::document::wrap::Indent;
 use crate::document::SourceMap;
 use crate::markdown::ast::to_u32;
-use crate::markdown::renderer::holds_image;
-use crate::markdown::SrcLines;
+use crate::markdown::renderer::{for_each_image, holds_image};
 use crate::markdown::{
-    attach_nested_tui_columns_comments, attach_trailing_tui_columns_comments, heading_slug_text,
-    parse_document, promote_diagram_fences, promote_display_math_paragraphs, promote_html_comments,
-    promote_image_paragraphs, reconstruct_broken_display_math, split_display_math_paragraphs,
-    Block, Hold, ImageRowOverride, RefLabels, RenderCache, Renderer, RowOrigin,
+    attach_nested_tui_columns_comments, attach_trailing_tui_columns_comments, group_details,
+    heading_slug_text, parse_document, promote_diagram_fences, promote_display_math_paragraphs,
+    promote_html_comments, promote_image_paragraphs, reconstruct_broken_display_math,
+    resolve_details, split_display_math_paragraphs, Block, DetailsId, DetailsState, Fold, Hold,
+    ImageRowOverride, RefLabels, RenderCache, Renderer, RowOrigin, TopLevel,
 };
 
 /// Metadata for one `Block::ImageBlock`, for the image loader and placeholder.
@@ -27,20 +27,23 @@ use crate::markdown::{
 pub struct ImageBlockInfo {
     /// Index in the `SourceMap`'s virtual-block space of the top-level block holding the
     /// image: the image itself, or the container (list, quote, footnote) it is nested in
-    /// ([`nested`](Self::nested)).
+    /// ([`nested`](Self::nested)).  A `<details>` section is no container: an image in its body
+    /// is a top-level block like any other.
     pub block_idx: usize,
     /// The rendered lines the image reserves: its block's, or for a nested image the rows inside
-    /// its container's.
+    /// its container's.  Empty for an image in a collapsed section, which renders no rows: the
+    /// empty range sits where its rows would have started.
     pub rows: Range<usize>,
-    /// Cells of container prefix (quote bars, list indent) left of the image's rows: where it
-    /// paints from.  0 at the top level.
+    /// Cells of prefix (quote bars, list indent, the indent of the `<details>` sections around
+    /// its block) left of the image's rows: where it paints from.  0 at the top level outside
+    /// any section.
     pub inset: usize,
     /// The image's source lines, absolute.
     pub lines: Range<usize>,
     /// Inside a container, not a top-level block of its own.  Only a top-level image is its own
     /// cursor block, so the block-level image rules (whole-block reveal, the math preview band,
     /// the click-to-reveal target) apply to it alone; a nested one reveals by being left
-    /// unpromoted (`ParsedDoc::build_with_hold`'s `hold_line`).
+    /// unpromoted (`ParsedDoc::build_with_details`'s `hold_line`).
     pub nested: bool,
     pub alt: String,
     pub url: String,
@@ -48,6 +51,39 @@ pub struct ImageBlockInfo {
     /// branches on it to pick between `crate::image::resolve` and
     /// `crate::diagram::resolve_mermaid`; both funnel to the same `ImageReady` path.
     pub source: Option<DiagramSource>,
+}
+
+/// One `<details>` section of the document, for the editor's fold handling: where it is, how
+/// this parse showed it, and the row its summary drew on.  Indexed by [`DetailsId`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DetailsInfo {
+    pub id: DetailsId,
+    /// Whether this parse showed it collapsed.
+    pub collapsed: bool,
+    /// The opening lines (`<details>` through `</summary>`), as source lines.  Lines, unlike
+    /// bytes, stay right while a typing burst defers the re-parse (it never crosses a line), so
+    /// the cursor lookups use them.
+    pub head_lines: Range<usize>,
+    /// The whole section through its `</details>` line, as source lines.
+    pub span_lines: Range<usize>,
+    /// [`head_lines`](Self::head_lines) as line-aligned source bytes.
+    pub head_bytes: Range<usize>,
+    /// [`span_lines`](Self::span_lines) as line-aligned source bytes.
+    pub span_bytes: Range<usize>,
+    /// Its `</details>` line, as line-aligned source bytes.
+    pub closer_bytes: Range<usize>,
+    /// The rendered line its disclosure row is; `None` inside a collapsed section.
+    pub summary_row: Option<usize>,
+    /// The rendered line its end marker (`▴`) is; `None` while it is collapsed or hidden.
+    pub end_row: Option<usize>,
+}
+
+impl DetailsInfo {
+    /// Whether source byte `byte` is on one of the section's HTML tag lines: its opening lines
+    /// or its `</details>` line.
+    pub fn on_tag_line(&self, byte: usize) -> bool {
+        self.head_bytes.contains(&byte) || self.closer_bytes.contains(&byte)
+    }
 }
 
 /// The parsed and rendered state of the document: rendered lines, the cursor ↔
@@ -105,6 +141,18 @@ pub struct ParsedDoc {
     /// [`heading_anchors`](Self::heading_anchors).  The key is the raw label as written,
     /// not the rendered number.
     pub footnote_anchors: HashMap<String, usize>,
+    /// Slug → source byte of every heading in [`heading_anchors`](Self::heading_anchors) that a
+    /// `<details>` section holds, so a jump can open the sections hiding it first
+    /// ([`heading_byte`](Self::heading_byte)).  A hidden heading's `heading_anchors` entry is
+    /// the disclosure row hiding it.
+    pub details_heading_bytes: HashMap<String, usize>,
+    /// [`details_heading_bytes`](Self::details_heading_bytes) for footnote definitions, by label.
+    pub details_footnote_bytes: HashMap<String, usize>,
+    /// Every `<details>` section, in [`DetailsId`] order.
+    pub details: Vec<DetailsInfo>,
+    /// Where each top-level block sits among the sections, 1:1 with [`blocks`](Self::blocks):
+    /// what the renderer indented it by and whether it was hidden.
+    pub folds: Vec<Fold>,
     /// Width-keyed lazy cache of `visual_rows_for_line`, so the snapshot builders and the
     /// scroll arithmetic don't re-walk and re-allocate per call.
     ///
@@ -201,7 +249,7 @@ impl ParsedDoc {
         reflow_paragraphs: bool,
         render_cache: Option<&mut RenderCache>,
     ) -> Self {
-        Self::build_with_hold(
+        Self::build_with_details(
             source,
             theme,
             preserve_blank_lines,
@@ -215,14 +263,16 @@ impl ParsedDoc {
             promote_diagrams,
             reflow_paragraphs,
             render_cache,
+            &DetailsState::default(),
             None,
         )
     }
 
-    /// [`Self::build_with_overrides`], leaving the nested figure on source line `hold_line`
-    /// unpromoted: the one the cursor is revealing.
+    /// [`Self::build_with_overrides`], with every `<details>` section's open / closed state
+    /// resolved from `details`: the editor's session choices, or
+    /// [`DetailsState::all_expanded`] for the diff review.
     #[allow(clippy::too_many_arguments)]
-    pub fn build_with_hold(
+    pub fn build_with_details(
         source: &str,
         theme: &Theme,
         preserve_blank_lines: bool,
@@ -244,6 +294,7 @@ impl ParsedDoc {
         // Block-level render memoization, so unchanged blocks reuse their rendered lines.
         // `None` (tests, one-shot builds) renders everything from scratch.
         render_cache: Option<&mut RenderCache>,
+        details: &DetailsState,
         // The source line of the nested figure (an image, diagram or `$$` formula inside a
         // container) the cursor is revealing: left unpromoted, so it shows as its source.
         // See `parser::post_pass::Hold`.
@@ -266,6 +317,16 @@ impl ParsedDoc {
         // `Block::Table`, so it must run against the promoted variant.  Order and count
         // are preserved, so `real_ranges` stays 1:1.
         promote_html_comments(&mut blocks);
+        // `<details>` tags next: a closer with a comment under it is one HTML block until this
+        // splits it.  Merges a standalone summary into its opener and splits that closer, so it
+        // keeps the ranges 1:1 itself.
+        group_details(
+            &mut blocks,
+            TopLevel {
+                ranges: &mut real_ranges,
+                line_starts: &parse.line_starts,
+            },
+        );
         attach_trailing_tui_columns_comments(&mut blocks, Some(&mut real_ranges));
         attach_nested_tui_columns_comments(&mut blocks);
         // Image-only paragraphs become `Block::ImageBlock` so the renderer reserves
@@ -322,9 +383,12 @@ impl ParsedDoc {
         if let Some(override_fn) = image_row_override {
             renderer = renderer.with_image_row_override(override_fn);
         }
+        // Last of the passes over the top-level list: the ones above merge and split blocks, and
+        // the folds are 1:1 with what they leave.
+        let folds = resolve_details(&mut blocks, details);
         let (rendered_rows, real_per_block_counts) = match render_cache {
-            Some(cache) => renderer.render_with_counts_cached(&blocks, cache),
-            None => renderer.render_with_counts(&blocks),
+            Some(cache) => renderer.render_with_counts_cached(&blocks, &folds, cache),
+            None => renderer.render_with_counts_folded(&blocks, &folds),
         };
 
         // Each source blank line becomes its own virtual block owning a single `\n`, so
@@ -385,25 +449,12 @@ impl ParsedDoc {
         // every span's Cow, which is measurable on large documents.
         let mut rendered_iter = rendered_rows.into_rows();
         let mut image_blocks = Vec::new();
-        let mut heading_anchors: HashMap<String, usize> = HashMap::new();
-        let mut footnote_anchors: HashMap<String, usize> = HashMap::new();
-        let mut anchor_counts: HashMap<String, usize> = HashMap::new();
+        let mut anchors = Anchors::default();
+        let mut sections = Sections::default();
         for (i, &count) in real_per_block_counts.iter().enumerate() {
             let idx = all_original.len();
             all_original.push(real_ranges[i].clone());
             all_per_block_own.push(count);
-            if let Block::Heading { inlines, .. } = &blocks[i] {
-                let text = heading_slug_text(inlines, &parse.footnote_numbers);
-                let slug = uniquify_slug(&gfm_slug(&text), &mut anchor_counts);
-                // `lines.len()` is where this heading's first line will land, since the
-                // block's own lines are pushed below.
-                if !slug.is_empty() {
-                    heading_anchors.insert(slug, lines.len());
-                }
-            }
-            if let Block::FootnoteDefinition { label, .. } = &blocks[i] {
-                footnote_anchors.insert(label.clone(), lines.len());
-            }
             let first_row = lines.len();
             for _ in 0..count {
                 if let Some((line, origin)) = rendered_iter.next() {
@@ -413,18 +464,36 @@ impl ParsedDoc {
                 }
             }
             if holds_image(&blocks[i]) {
+                let base_line = line_of(&parse.line_starts, real_ranges[i].start);
                 collect_images(
                     &blocks[i],
                     &ImageCtx {
                         block_idx: idx,
                         first_row,
                         origins: &row_origins[first_row..],
-                        base_line: line_of(&parse.line_starts, real_ranges[i].start),
+                        base_line,
                         sources: &diagram_sources,
                     },
                     &mut image_blocks,
                 );
             }
+            let fold = folds[i];
+            // A hidden target's row is the disclosure row of the section hiding it.
+            let row = if fold.hidden {
+                sections.hiding_row().unwrap_or(first_row)
+            } else {
+                first_row
+            };
+            let byte = real_ranges[i].start;
+            anchors.collect(&blocks[i], row, byte, fold, &parse.footnote_numbers);
+            sections.visit(
+                &blocks[i],
+                fold,
+                first_row,
+                byte,
+                &parse.line_starts,
+                total_bytes,
+            );
 
             let content_end = content_end_of_block(source, &real_ranges[i]);
             let gap_end = if i + 1 < real_ranges.len() {
@@ -433,6 +502,8 @@ impl ParsedDoc {
                 total_bytes
             };
 
+            // A gap a collapsed section hides (the next block is hidden) shows no blank rows.
+            let gap_hidden = folds.get(i + 1).is_some_and(|f| f.hidden);
             let mut newline_count = 0usize;
             let mut emitted_in_gap = 0usize;
             let mut gp = content_end;
@@ -440,7 +511,7 @@ impl ParsedDoc {
                 if src_bytes[gp] == b'\n' {
                     newline_count += 1;
                     if newline_count > 1 {
-                        let emit = preserve_blank_lines || emitted_in_gap == 0;
+                        let emit = !gap_hidden && (preserve_blank_lines || emitted_in_gap == 0);
                         push_blank(
                             &mut lines,
                             &mut row_origins,
@@ -513,8 +584,12 @@ impl ParsedDoc {
             per_block_own: all_per_block_own,
             image_blocks,
             held_figure: held.take(),
-            heading_anchors,
-            footnote_anchors,
+            heading_anchors: anchors.headings,
+            footnote_anchors: anchors.footnotes,
+            details_heading_bytes: anchors.heading_bytes,
+            details_footnote_bytes: anchors.footnote_bytes,
+            details: sections.done,
+            folds,
             visual_rows: RefCell::new(Vec::new()),
             source_lines: OnceCell::new(),
             row_cache: (0..row_count).map(|_| OnceCell::new()).collect(),
@@ -586,6 +661,43 @@ impl ParsedDoc {
         &self.ref_labels
     }
 
+    /// The [`Fold`] of the top-level block whose range starts at byte `start`; the top level's
+    /// for anything else.
+    pub fn fold_at_range_start(&self, start: usize) -> Fold {
+        let idx = self.real_ranges.partition_point(|r| r.start < start);
+        self.real_ranges
+            .get(idx)
+            .filter(|r| r.start == start)
+            .and_then(|_| self.folds.get(idx))
+            .copied()
+            .unwrap_or_default()
+    }
+
+    /// The section whose disclosure row or end marker is rendered line `row`.
+    pub fn details_at_row(&self, row: usize) -> Option<&DetailsInfo> {
+        self.details
+            .iter()
+            .find(|d| d.summary_row == Some(row) || d.end_row == Some(row))
+    }
+
+    /// The innermost section holding source line `line`, its tag lines included.
+    pub fn details_at_line(&self, line: usize) -> Option<&DetailsInfo> {
+        // Pre-order: a section holding `line` after another that does is nested in it.
+        self.details
+            .iter()
+            .rev()
+            .find(|d| d.span_lines.contains(&line))
+    }
+
+    /// Every collapsed section whose hidden body holds source line `line`, outermost first:
+    /// what must expand for that line to show.  The body runs through the `</details>` line, so
+    /// the end of a source with no final newline, which is on that line, is hidden too.
+    pub fn collapsed_covering(&self, line: usize) -> impl Iterator<Item = &DetailsInfo> {
+        self.details
+            .iter()
+            .filter(move |d| d.collapsed && (d.head_lines.end..d.span_lines.end).contains(&line))
+    }
+
     /// Rendered-line index of the heading a link's `#fragment` names, the one resolver every
     /// link path and doc-link test goes through.  Matched exactly against
     /// [`heading_anchors`](Self::heading_anchors) once percent-decoded as a browser decodes it:
@@ -602,6 +714,14 @@ impl ParsedDoc {
         }
         let decoded = percent_decode_str(fragment).decode_utf8_lossy();
         self.heading_anchors.get(&*decoded).copied()
+    }
+
+    /// The source byte of the heading `fragment` names, when a `<details>` section holds it:
+    /// a jump opens the sections hiding it before resolving [`heading_line`](Self::heading_line).
+    /// Matched as that matches.
+    pub fn heading_byte(&self, fragment: &str) -> Option<usize> {
+        let decoded = percent_decode_str(fragment).decode_utf8_lossy();
+        self.details_heading_bytes.get(&*decoded).copied()
     }
 
     /// See [`per_block_own`](Self::per_block_own).
@@ -625,7 +745,7 @@ impl ParsedDoc {
     }
 
     /// The post-processed [`Block`] holding source `line`, and the line its original range
-    /// starts on, which its block-relative positions ([`SrcLines`])
+    /// starts on, which its block-relative positions ([`SrcLines`](crate::markdown::SrcLines))
     /// count from.  `None` on a blank line, as [`Self::real_block_for_byte`].
     pub fn real_block_at_line(&self, line: usize) -> Option<(&Block, usize)> {
         let byte = self.line_start_byte(line);
@@ -909,6 +1029,122 @@ fn set_table_widths_at(
     }
 }
 
+/// The jump targets [`ParsedDoc::build`] collects: top-level headings and footnote definitions,
+/// those in `<details>` sections' bodies included (a list's or quote's get none).
+#[derive(Default)]
+struct Anchors {
+    headings: HashMap<String, usize>,
+    footnotes: HashMap<String, usize>,
+    heading_bytes: HashMap<String, usize>,
+    footnote_bytes: HashMap<String, usize>,
+    /// [`uniquify_slug`]'s counts, shared across the document in order.
+    counts: HashMap<String, usize>,
+}
+
+impl Anchors {
+    /// The anchor `block` is, if any, at rendered line `row`.  Inside a section its source
+    /// `byte` is recorded too, so a jump can open the sections hiding it.
+    fn collect(
+        &mut self,
+        block: &Block,
+        row: usize,
+        byte: usize,
+        fold: Fold,
+        numbers: &crate::markdown::FootnoteNumbers,
+    ) {
+        let in_section = fold.depth > 0;
+        match block {
+            Block::Heading { inlines, .. } => {
+                let text = heading_slug_text(inlines, numbers);
+                let slug = uniquify_slug(&gfm_slug(&text), &mut self.counts);
+                if slug.is_empty() {
+                    return;
+                }
+                if in_section {
+                    self.heading_bytes.insert(slug.clone(), byte);
+                }
+                self.headings.insert(slug, row);
+            }
+            Block::FootnoteDefinition { label, .. } => {
+                if in_section {
+                    self.footnote_bytes.insert(label.clone(), byte);
+                }
+                self.footnotes.insert(label.clone(), row);
+            }
+            _ => {}
+        }
+    }
+}
+
+/// The `<details>` sections [`ParsedDoc::build`] finds walking the top-level blocks in order.
+#[derive(Default)]
+struct Sections {
+    /// The sections open at the current block, outermost first: each one's index in `done`.
+    open: Vec<usize>,
+    /// Every section, in [`DetailsId`] order; one still open has a provisional span.
+    done: Vec<DetailsInfo>,
+}
+
+impl Sections {
+    /// The disclosure row of the outermost collapsed section open here: what a hidden line shows
+    /// as.
+    fn hiding_row(&self) -> Option<usize> {
+        self.open
+            .iter()
+            .map(|&i| &self.done[i])
+            .find(|d| d.collapsed)
+            .and_then(|d| d.summary_row)
+    }
+
+    /// Note top-level `block`, whose rows start at rendered line `first_row` and source at `byte`.
+    fn visit(
+        &mut self,
+        block: &Block,
+        fold: Fold,
+        first_row: usize,
+        byte: usize,
+        line_starts: &[usize],
+        total_bytes: usize,
+    ) {
+        let line = line_of(line_starts, byte);
+        let line_byte = |l: usize| line_starts.get(l).copied().unwrap_or(total_bytes);
+        match block {
+            Block::DetailsOpen {
+                id,
+                collapsed,
+                span,
+                ..
+            } => {
+                debug_assert_eq!(id.0 as usize, self.done.len(), "sections out of order");
+                let head_lines = line..line + span.end as usize;
+                self.open.push(self.done.len());
+                self.done.push(DetailsInfo {
+                    id: *id,
+                    collapsed: *collapsed,
+                    head_bytes: line_byte(head_lines.start)..line_byte(head_lines.end),
+                    span_lines: head_lines.clone(),
+                    span_bytes: line_byte(head_lines.start)..line_byte(head_lines.end),
+                    closer_bytes: line_byte(head_lines.end)..line_byte(head_lines.end),
+                    head_lines,
+                    summary_row: (!fold.hidden).then_some(first_row),
+                    end_row: None,
+                });
+            }
+            Block::DetailsClose { .. } => {
+                let Some(i) = self.open.pop() else {
+                    return;
+                };
+                let section = &mut self.done[i];
+                section.span_lines.end = line + 1;
+                section.span_bytes.end = line_byte(line + 1);
+                section.closer_bytes = line_byte(line)..line_byte(line + 1);
+                section.end_row = (!fold.hidden).then_some(first_row);
+            }
+            _ => {}
+        }
+    }
+}
+
 /// One top-level block's frame for [`collect_images`].
 struct ImageCtx<'a> {
     block_idx: usize,
@@ -923,11 +1159,15 @@ struct ImageCtx<'a> {
 /// [`ImageBlockInfo`] for every image in `block`, in the renderer's order, appended to `out`,
 /// whose length is the next image's ordinal.  Each image's rows are the ones whose origin names
 /// its ordinal: the block's own for a top-level image, a run inside its container's for a nested
-/// one.
+/// one, none for one in a collapsed section.
 fn collect_images(block: &Block, ctx: &ImageCtx<'_>, out: &mut Vec<ImageBlockInfo>) {
     let nested = !matches!(block, Block::ImageBlock { .. });
     let mut found = Vec::new();
-    find_images(block, &mut found);
+    for_each_image(block, &mut |image| {
+        if let Block::ImageBlock { alt, url, src } = image {
+            found.push((alt.as_str(), url.as_str(), src));
+        }
+    });
     for (alt, url, src) in found {
         let ordinal = to_u32(out.len());
         // An image's rows are one contiguous run.
@@ -958,21 +1198,6 @@ fn collect_images(block: &Block, ctx: &ImageCtx<'_>, out: &mut Vec<ImageBlockInf
             url: url.to_owned(),
             source: ctx.sources.get(url).cloned(),
         });
-    }
-}
-
-/// Every `Block::ImageBlock` in `block`, in document order.
-fn find_images<'a>(block: &'a Block, out: &mut Vec<(&'a str, &'a str, &'a SrcLines)>) {
-    match block {
-        Block::ImageBlock { alt, url, src } => out.push((alt, url, src)),
-        Block::BlockQuote { blocks, .. } | Block::FootnoteDefinition { blocks, .. } => {
-            blocks.iter().for_each(|b| find_images(b, out))
-        }
-        Block::List { items, .. } => items
-            .iter()
-            .flat_map(|i| &i.blocks)
-            .for_each(|b| find_images(b, out)),
-        _ => {}
     }
 }
 

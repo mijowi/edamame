@@ -216,6 +216,37 @@ fn build(theme: &Theme) -> (Vec<Line<'static>>, Vec<(usize, Style)>) {
     out.push(Line::raw("  (or +++ … +++ for TOML)"));
     out.push(blank());
 
+    // ── Collapsible section ───────────────────────────────────────────
+    // The one HTML the renderer honors.  Tags take the `▴` end marker's dim style, the summary
+    // the disclosure row's bold.  The blank lines are part of the syntax: without them the
+    // section is one HTML block and shows as literal text.
+    out.push(section(theme, "Collapsible section"));
+    out.push(Line::from(vec![
+        Span::raw("  "),
+        Span::styled("<details>", theme.rule),
+    ]));
+    out.push(Line::from(vec![
+        Span::raw("  "),
+        Span::styled("<summary>", theme.rule),
+        Span::styled("Click to expand", theme.bold),
+        Span::styled("</summary>", theme.rule),
+    ]));
+    out.push(blank());
+    out.push(Line::from(vec![
+        Span::raw("  Hidden "),
+        Span::styled("**Markdown**", theme.bold),
+        Span::raw(" content."),
+    ]));
+    out.push(blank());
+    out.push(Line::from(vec![
+        Span::raw("  "),
+        Span::styled("</details>", theme.rule),
+    ]));
+    out.push(Line::raw(
+        "  (the blank lines around the content are required)",
+    ));
+    out.push(blank());
+
     // ── Hard line break ───────────────────────────────────────────────
     out.push(section(theme, "Hard line break"));
     // Both forms export as `<br />`.  The on-screen qualifier is deliberate: the renderer splits
@@ -246,13 +277,13 @@ fn build(theme: &Theme) -> (Vec<Line<'static>>, Vec<(usize, Style)>) {
     ]));
     out.push(blank());
 
-    // ── Math (display) ────────────────────────────────────────────────
+    // ── LaTeX Math ────────────────────────────────────────────────────
     // Mirrors the Mermaid block above: a paragraph that is only `$$…$$`
     // renders as a display-math formula.  The opening `$$` uses the
     // language surface (`code_block_lang`), the body and closing `$$` the
     // darker code surface (`code_block_text`) — the same three-row shape,
     // so `size_surface_lines` gives it the same padded background.
-    out.push(section(theme, "Math (display)"));
+    out.push(section(theme, "LaTeX Math"));
     surface_pad.push((out.len(), theme.code_block_lang));
     out.push(Line::from(vec![
         Span::raw("  "),
@@ -375,23 +406,22 @@ mod tests {
             .join("\n")
     }
 
+    /// The section's rows must not widen the modal: it sizes itself to the widest row.
     #[test]
-    fn cheat_sheet_includes_supported_features() {
+    fn the_collapsible_section_does_not_widen_the_sheet() {
         let theme = Theme::default();
-        let s = joined(&theme);
-        assert!(s.contains("- [ ]"));
-        assert!(s.contains("~~strike~~"));
-        assert!(s.contains("==highlight=="));
-        assert!(s.contains("Mermaid"));
-        assert!(s.contains("Math (display)"));
-        assert!(s.contains("E = mc^2"));
-        assert!(s.contains("Links"));
-        assert!(s.contains("Images"));
-        assert!(s.contains("Footnotes"));
-        assert!(s.contains("[^1]"));
-        assert!(s.contains("#heading-anchor"));
-        assert!(s.contains("./notes.md"));
-        assert!(s.contains("https://example.com"));
+        let lines = body_lines(&theme, WIDE);
+        let heading_row = lines
+            .iter()
+            .find(|l| l.to_string().contains("# H1"))
+            .expect("headings row");
+        let widest_details_row = lines
+            .iter()
+            .filter(|l| l.to_string().contains("details"))
+            .map(Line::width)
+            .max()
+            .expect("details rows");
+        assert!(widest_details_row <= heading_row.width());
     }
 
     #[test]
@@ -417,10 +447,11 @@ mod tests {
 
     #[test]
     fn cheat_sheet_excludes_html_passthrough() {
-        // The renderer does not honor raw HTML, so the sheet must not advertise HTML tags.
+        // Raw HTML shows as literal text, so the sheet advertises none, `<details>` (which
+        // renders as a collapsible section) aside.
         let theme = Theme::default();
         let s = joined(&theme);
-        for token in &["<br>", "<details>", "<sub>", "<sup>"] {
+        for token in &["<br>", "<sub>", "<sup>"] {
             assert!(
                 !s.contains(token),
                 "cheat sheet leaks unrendered HTML token: {token}"

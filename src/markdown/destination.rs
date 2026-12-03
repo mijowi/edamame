@@ -41,7 +41,9 @@ fn collect_blocks<'a>(blocks: &'a [Block], out: &mut Vec<&'a str>) {
             | Block::HorizontalRule { .. }
             | Block::Html(..)
             | Block::HtmlComment(..)
-            | Block::MetadataBlock { .. } => {}
+            | Block::MetadataBlock { .. }
+            | Block::DetailsOpen { .. }
+            | Block::DetailsClose { .. } => {}
         }
     }
 }

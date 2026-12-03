@@ -2,7 +2,8 @@
 //!
 //! A navigate-only [`SearchState`] is rebuilt from the command-line text on every
 //! keystroke and the cursor parks on the cursor-relative first match.  *Both* Esc and
-//! Enter restore the pre-prompt cursor, scroll, and prior hlsearch session, so the
+//! Enter restore the pre-prompt cursor, scroll, `<details>` choices (a parked match opens
+//! its section) and prior hlsearch session, so the
 //! App-level `EnterSearch` path runs against the original view and submit stays
 //! byte-identical to a preview-less one (`vim_ops::preview` promises the same).
 //!
@@ -10,6 +11,7 @@
 //! delta and none of the App-level gates apply.
 
 use crate::editor::EditorState;
+use crate::markdown::DetailsState;
 use crate::search::SearchState;
 
 /// State saved on the first keystroke of an open `/` / `?` prompt, restored when it ends.
@@ -20,6 +22,9 @@ pub struct IncsearchSession {
     prior: Option<SearchState>,
     saved_cursor: usize,
     saved_scroll: usize,
+    /// The `<details>` choices at session start: a parked match opens its section, which the
+    /// next keystroke and the session end close again.
+    saved_details: DetailsState,
 }
 
 /// Re-derive the live search from the command-line text, starting the session on the
@@ -39,10 +44,13 @@ pub fn update_incsearch(
             prior: editor.search.take(),
             saved_cursor: editor.cursor.offset,
             saved_scroll: editor.scroll,
+            saved_details: editor.details.clone(),
         });
     }
     let (saved_cursor, saved_scroll) = {
         let s = session.as_ref().expect("session ensured above");
+        // Undo the last keystroke's parked match before placing this one's.
+        editor.restore_details(&s.saved_details);
         (s.saved_cursor, s.saved_scroll)
     };
     // A half-typed escape (`/a\`) lands here too: no flash, since the user is still
@@ -75,6 +83,7 @@ pub fn end_incsearch(editor: &mut EditorState, session: &mut Option<IncsearchSes
         return false;
     };
     editor.search = s.prior;
+    editor.restore_details(&s.saved_details);
     editor.restore_view(s.saved_cursor, Some(s.saved_scroll));
     true
 }

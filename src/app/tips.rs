@@ -211,6 +211,17 @@ pub const ALL_TIPS: &[Tip] = &[
             fragment: Some("images"),
         }),
     },
+    Tip {
+        id: 17,
+        title: "Collapsible sections",
+        text: "A `<details>` section shows as its summary: click it to expand or collapse it. \
+               \"Expand/collapse all sections\" in the palette does every one at once, and \
+               moving the cursor or a search match into a collapsed section opens it.",
+        link: Some(TipLink {
+            doc: DocId::Editing,
+            fragment: Some("things-to-know"),
+        }),
+    },
 ];
 
 /// The lowest-id tip the user has not seen, or `None` once every tip has been shown.

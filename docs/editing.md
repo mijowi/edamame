@@ -31,9 +31,32 @@ edamame parses CommonMark plus [GitHub Flavored Markdown](https://github.github.
 
 **HTML comments are hidden.** `<!-- … -->` renders as nothing at all in Preview and Edit — useful for notes you don't want to see. They're visible and editable in Raw mode.
 
-**Other HTML is shown, not rendered.** A `<details>` block or a `<sub>` tag appears as literal text in a muted code style. edamame does not interpret HTML.
+**Collapsible sections work.**
 
-A comment inside a block of HTML, or on the line right after one with no blank line between (such as after `</details>`), is part of that HTML, so it is shown with it, dimmed in your theme's code-comment color. Add a blank line before the comment to hide it.
+```markdown
+<details>
+<summary>Click to expand</summary>
+
+Hidden content goes here, and it can use **Markdown**.
+
+</details>
+```
+
+Demo:
+<details>
+<summary>Click to expand</summary>
+
+Hidden content goes here, and it can use **Markdown**.
+
+</details>
+
+A section starts collapsed unless it has the `open` attribute. Click the summary or press `Ctrl-Space` when the cursor is inside to expand or collapse it. **Expand/collapse all sections** in the command palette does every section at once. Everything inside a section renders and edits as it does outside one: its headings appear in **Go to section** and the breadcrumb, and its images, diagrams and formulas render. Sections nest up to five deep and don't render in list items, quotes or footnotes.
+
+The blank lines around the body (see above) are required, else the whole section will be treated as one block of HTML.
+
+**Other HTML is shown, not rendered.** A `<sub>` or `<div>` tag appears as literal text in a muted code style. edamame does not parse HTML.
+
+A comment inside a block of HTML, or on the line right after one with no blank line between, is part of that HTML, so it is shown with it, dimmed in your theme's code-comment color. Add a blank line before the comment to hide it. A comment directly under a `</details>` is hidden as usual.
 
 **Smart punctuation is on**, and currently not configurable. Straight quotes render as curly ones, `--` becomes an en dash, `...` becomes an ellipsis. Your source file is untouched — this is display only.
 
@@ -47,7 +70,7 @@ Reflow applies to every paragraph, including the text of a list item, a blockquo
 
 **Fenced code blocks are syntax highlighted**, using the language you name on the opening fence — ```` ```rust ````, ```` ```python ````, ```` ```json ````. Over 200 languages are recognized, by name or by common alias (`rs`, `py`, `ts`, `sh`). Only the first word matters, so ```` ```rust,ignore ```` and ```` ```js {1,3-4} ```` still highlight while the fence label keeps showing what you wrote.
 
-**The language is never guessed.** A fence with no language, or one naming a language edamame doesn't ship, renders as plain code — the same as it always did. That is deliberate: guessing wrong recolors a document you didn't ask to have recolored.
+**The language is never guessed.** A fence with no language, or one naming a language edamame doesn't ship, renders as plain code.
 
 Colors come from the active theme, so they follow whichever theme you're using and a custom theme can restyle them — see [themes.md](themes.md). Turn the whole thing off with **Syntax highlighting** in the settings overlay, or `syntax_highlighting = false` in `config.toml`. 
 
@@ -330,7 +353,7 @@ Move the cursor into an image and it's replaced by its `![alt](url)` source line
 - A prompt shows the path the image will be saved to, relative to the document's folder, e.g. `images/20260928-143012.png`. edamame infers the location from the other images in the document (default `images/`). The file is named with the current date and time.
 - The path must be relative, end in `.png`, and contain no `:` or control characters. An existing file is never overwritten. Paths that traverse the parent directory (e.g. `../assets/`) are allowed, but require an extra confirmation when exporting (see [Security](security.md#exports-ask-before-embedding-files-from-outside-the-documents-folder)).
 - An unsaved document has no folder yet, so you're asked to save it first.
-- The image is inserted on its own line, separated from the text around it by blank lines, which is what makes it render as an image rather than a line of text. Inside a table, list, blockquote, or footnote it's inserted at the cursor instead, since blank lines there would end the element early. edamame shows an image placeholder there rather than the picture, but GitHub and HTML export display it.
+- The image is inserted on its own line, separated from the text around it by blank lines, which is what makes it render as an image rather than a line of text. Inside a table, list, blockquote, or footnote it's inserted at the cursor instead, since blank lines there would end the element early. Alone on its line it then renders as a picture; inside a table, or next to text, edamame shows an image placeholder rather than the picture, but GitHub and HTML export display it.
 
 An image can't be pasted into a heading, a code block, or other literal text. Text is preferred if both text and an image are on the clipboard. **Paste image from clipboard** in the command palette — bindable as `PasteImage` — always tries to paste an image, ignoring text. A picture *file* copied in a file manager isn't pixels, so it isn't pasted.
 
@@ -378,7 +401,6 @@ Rendering is pure Rust — no LaTeX or other program needs to be installed. Math
 
 Move the cursor into a formula and its `$$...$$` source opens just below the rendered image to edit — the image stays put and the document reflows beneath it, with the formula re-rendered live as you type. Move the cursor out and the source collapses away, leaving the rendered formula. To hide the preview and edit the source alone (like a diagram), turn off **Math edit preview** in the settings overlay, or set `math_preview = false` under `[figures]`.
 
-
 ![LaTeX math formula rendered in edamame](https://raw.githubusercontent.com/mijowi/mijowi.com/refs/heads/main/edamame/media/math.png)
 
 Only whole-paragraph `$$...$$` math is rendered as an image. Inline `$...$` and math mixed with other text in a paragraph stay as their literal source. An HTML export renders display-math paragraphs as images too — the same *Inline figures* toggle that controls diagrams (see [Exporting](#exporting)).
@@ -405,7 +427,7 @@ Headings get the same anchors as on GitHub, so a link to a section of the docume
 
 Fenced code blocks are syntax highlighted in the export, for the same languages the editor recognizes. The bundled stylesheet picks colors that suit a light page, a dark page, and print, rather than your edamame theme. In your own stylesheet, color the `hl-keyword`, `hl-string`, `hl-comment`, `hl-number`, `hl-type`, `hl-function`, and `hl-attribute` classes. A stylesheet that doesn't mention them shows code plain. edamame never overwrites the `default.css.example` in your config directory, so one written by an older version lacks these rules: delete it and the next launch writes a current copy.
 
-Raw HTML in the document is kept, so `<details>`, `<kbd>`, `<sub>`, `<sup>`, `<br>`, `<img width="…">` and `<p align="center">` work as they do on GitHub. Anything that could run in a browser is removed on the way out, because an exported file is usually one you share: scripts, event handlers such as `onclick`, `<style>` blocks and inline styles, and links using `javascript:`, `vbscript:` or `data:` (the link text stays). Links to other apps, such as `obsidian://`, `vscode://` or `file://`, are kept. With **Inline images** on, an image from outside the document's folder — reached through `../`, an absolute path, or a symlink — is never embedded silently: edamame lists those files by their full path and asks first. **Embed** includes them; **Don't embed** leaves them as links. The reasoning is in [security.md](security.md).
+Raw HTML in the document is kept, so `<details>`, `<kbd>`, `<sub>`, `<sup>`, `<br>`, `<img width="…">` and `<p align="center">` work as they do on GitHub. Anything that could run in a browser is removed on the way out for security: scripts, event handlers such as `onclick`, `<style>` blocks and inline styles, and links using `javascript:`, `vbscript:` or `data:` (the link text stays). Links to other apps, such as `obsidian://`, `vscode://` or `file://`, are kept. With **Inline images** on, an image from outside the document's folder — reached through `../`, an absolute path, or a symlink — is never embedded silently: edamame lists those files by their full path and asks first. **Embed** includes them; **Don't embed** leaves them as links. The reasoning is in [security.md](security.md).
 
 ### Other formats
 

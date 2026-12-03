@@ -273,7 +273,10 @@ fn collect_link_runs_from_block(block: &Block, reflow: bool, out: &mut Vec<LinkR
         | Block::Html(..)
         | Block::HtmlComment(..)
         | Block::MetadataBlock { .. }
-        | Block::ImageBlock { .. } => {}
+        | Block::ImageBlock { .. }
+        // A summary is plain text.
+        | Block::DetailsOpen { .. }
+        | Block::DetailsClose { .. } => {}
     }
 }
 

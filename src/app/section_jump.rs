@@ -62,6 +62,15 @@ impl App {
     pub(crate) fn commit_section_jump(&mut self, buffer_line: usize, target_scroll: usize) {
         self.section_jump_pending_since = None;
         self.section_jump_target_scroll = None;
+        // A heading in a collapsed `<details>` section: open it first, which moves the heading
+        // from the summary row the preview scrolled to.
+        let byte = self.editor.buffer.rope().line_to_byte(buffer_line);
+        let target_scroll =
+            if self.editor.mode != Mode::Raw && self.editor.expand_details_at_byte(byte) {
+                heading_scroll(&self.editor, byte, self.editor.viewport_width.max(1))
+            } else {
+                target_scroll
+            };
         let scroll_changed = self.editor.scroll != target_scroll;
         self.editor.scroll = target_scroll;
         let end_offset = end_of_line_offset(&self.editor, buffer_line);
@@ -118,13 +127,7 @@ fn collect_heading_entries(
         let buffer_line = state.buffer.byte_to_line(byte_start);
         let target_scroll = match state.mode {
             Mode::Raw => state.visual_rows_before_raw_line(buffer_line, width),
-            _ => {
-                // `block_idx` indexes real blocks only; the source map's index space also has
-                // blank-line virtual blocks, so `rendered_lines_for_block(block_idx)` would land
-                // on the wrong block.  Route through the byte lookup instead.
-                let rendered = state.parsed.source_map.rendered_lines_for_byte(byte_start);
-                state.parsed.visual_rows_before(rendered.start, width)
-            }
+            _ => heading_scroll(state, byte_start, width),
         };
         entries.push(HeadingEntry {
             level: *level,
@@ -134,6 +137,23 @@ fn collect_heading_entries(
         });
     }
     entries
+}
+
+/// The scroll putting the heading at `byte` at the top of a rendered view `width` cells wide, or,
+/// while a collapsed `<details>` section hides it, that section's summary.
+fn heading_scroll(state: &crate::editor::EditorState, byte: usize, width: usize) -> usize {
+    let line = state.parsed.byte_to_line(byte);
+    let row = state
+        .parsed
+        .collapsed_covering(line)
+        .next()
+        .and_then(|d| d.summary_row)
+        .unwrap_or_else(|| {
+            // Real-block indexes and the source map's (which counts blank-line virtual blocks
+            // too) differ, so go through the byte.
+            state.parsed.source_map.rendered_lines_for_byte(byte).start
+        });
+    state.parsed.visual_rows_before(row, width)
 }
 
 /// Index of the heading with the largest `buffer_line <= anchor_line`; `0` when there is none.
@@ -173,6 +193,35 @@ mod tests {
     fn load(app: &mut App, src: &str) {
         app.editor.buffer = crate::document::Buffer::from_str(src);
         app.editor.refresh_parsed();
+    }
+
+    /// A heading in a collapsed `<details>` section is listed; its preview scrolls to the
+    /// section's summary, and the jump opens the section and lands on the heading itself.
+    #[test]
+    fn jumping_to_a_heading_in_a_collapsed_section_opens_it() {
+        let mut app = make_app();
+        app.editor.mode = Mode::Rendered;
+        app.editor.set_viewport_width(80);
+        let src = format!(
+            "# Top\n\n{}<details>\n<summary>More</summary>\n\n## Inner\n\ntext\n\n</details>\n",
+            "filler\n\n".repeat(30)
+        );
+        load(&mut app, &src);
+        assert!(app.editor.parsed.details[0].collapsed);
+        let entries = collect_heading_entries(&app.editor, 80);
+        let inner = entries.iter().find(|e| e.text == "Inner").expect("listed");
+        let summary = app.editor.parsed.details[0].summary_row.unwrap();
+        assert_eq!(
+            inner.target_scroll,
+            app.editor.parsed.visual_rows_before(summary, 80)
+        );
+        app.commit_section_jump(inner.buffer_line, inner.target_scroll);
+        assert!(!app.editor.parsed.details[0].collapsed);
+        let heading = app.editor.parsed.heading_line("inner").unwrap();
+        assert_eq!(
+            app.editor.scroll,
+            app.editor.parsed.visual_rows_before(heading, 80)
+        );
     }
 
     #[test]

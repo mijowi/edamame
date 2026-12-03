@@ -2,9 +2,10 @@
 //! docs/dev/performance.md.
 //!
 //! [`RenderCache`] keys each block's rendered rows (lines and their origins) by the block's AST
-//! *value*, not by its source bytes: everything that changes rendering without changing source
-//! text (table-width drag overrides, post-pass promotions) mutates the AST, so such a block
-//! simply misses the cache.
+//! *value* and its `<details>` section indent ([`Key`]: the indent narrows the width, so one
+//! block at two depths renders differently), not by its source bytes: everything
+//! that changes rendering without changing source text (table-width drag overrides, post-pass
+//! promotions) mutates the AST, so such a block simply misses the cache.
 //!
 //! `Block::ImageBlock` is never cached — its row count depends on the image decode cache,
 //! which changes out-of-band as decodes complete, and re-rendering a placeholder is free.
@@ -18,9 +19,23 @@ use rustc_hash::FxBuildHasher;
 use super::ast::Block;
 use super::row_origin::RowOrigin;
 
-/// The cache's block map. Keyed by whole `Block` AST values, so a lookup hashes a deep
-/// structure — many small `write_*` calls — on every query. std's DoS-resistant SipHash is
-/// both wasted (the keys are local document content, never adversarial network input) and slow
+/// A cache key: a block and the cells of `<details>` section indent it renders behind
+/// ([`Fold::inset`](super::details::Fold::inset)).
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Key<'a> {
+    pub block: &'a Block,
+    pub inset: usize,
+}
+
+impl Key<'_> {
+    fn matches(&self, block: &Block, inset: usize) -> bool {
+        self.inset == inset && self.block == block
+    }
+}
+
+/// The cache's block map. Keyed by [`Key`], whose `Block` is a whole AST value, so a lookup
+/// hashes a deep structure — many small `write_*` calls — on every query. std's DoS-resistant
+/// SipHash is both wasted (the keys are local document content, never adversarial network input) and slow
 /// at that write pattern, which is what makes the cache a net loss on cheap-to-render blocks
 /// (`lists`, `math`; see docs/dev/performance.md and issue #35). `FxHasher` is built for small
 /// struct keys and measurably faster here; the AST keying — hence correctness — is unchanged.
@@ -32,7 +47,7 @@ use super::row_origin::RowOrigin;
 /// `HashMap` hit (`remove_entry` from the previous build, `insert` into this one) hashed twice.
 #[derive(Debug, Default)]
 pub(super) struct BlockMap {
-    table: HashTable<(u64, Block, CachedRows)>,
+    table: HashTable<(u64, Block, usize, CachedRows)>,
 }
 
 impl BlockMap {
@@ -42,40 +57,47 @@ impl BlockMap {
         }
     }
 
-    /// `block`'s hash, for the `*_hashed` calls.
-    pub fn hash(block: &Block) -> u64 {
-        FxBuildHasher.hash_one(block)
+    /// `key`'s hash, for the other calls.
+    pub fn hash(key: Key<'_>) -> u64 {
+        FxBuildHasher.hash_one((key.block, key.inset))
     }
 
-    /// Remove and return `block`'s entry, `hash` being [`Self::hash`] of it.
-    pub fn take(&mut self, hash: u64, block: &Block) -> Option<(Block, CachedRows)> {
+    /// Remove and return `key`'s entry, `hash` being [`Self::hash`] of it.
+    pub fn take(&mut self, hash: u64, key: Key<'_>) -> Option<(Block, CachedRows)> {
         self.table
-            .find_entry(hash, |(_, key, _)| key == block)
+            .find_entry(hash, |(_, block, inset, _)| key.matches(block, *inset))
             .ok()
             .map(|entry| {
-                let ((_, key, rows), _) = entry.remove();
-                (key, rows)
+                let ((_, block, _, rows), _) = entry.remove();
+                (block, rows)
             })
     }
 
-    pub fn get(&self, hash: u64, block: &Block) -> Option<&CachedRows> {
+    pub fn get(&self, hash: u64, key: Key<'_>) -> Option<&CachedRows> {
         self.table
-            .find(hash, |(_, key, _)| key == block)
-            .map(|(_, _, rows)| rows)
+            .find(hash, |(_, block, inset, _)| key.matches(block, *inset))
+            .map(|(_, _, _, rows)| rows)
     }
 
     /// Insert an entry for a block known to be absent: every caller has just probed for it.
-    pub fn insert_new(&mut self, hash: u64, block: Block, rows: CachedRows) {
-        debug_assert!(self.get(hash, &block).is_none());
+    pub fn insert_new(&mut self, hash: u64, block: Block, inset: usize, rows: CachedRows) {
+        debug_assert!(self
+            .get(
+                hash,
+                Key {
+                    block: &block,
+                    inset
+                }
+            )
+            .is_none());
         self.table
-            .insert_unique(hash, (hash, block, rows), |(hash, _, _)| *hash);
+            .insert_unique(hash, (hash, block, inset, rows), |(hash, ..)| *hash);
     }
 
     pub fn len(&self) -> usize {
         self.table.len()
     }
 
-    #[cfg(test)]
     pub fn is_empty(&self) -> bool {
         self.table.is_empty()
     }
@@ -86,7 +108,7 @@ impl BlockMap {
 
     #[cfg(test)]
     pub fn keys(&self) -> impl Iterator<Item = &Block> {
-        self.table.iter().map(|(_, key, _)| key)
+        self.table.iter().map(|(_, key, _, _)| key)
     }
 }
 
@@ -200,9 +222,14 @@ mod tests {
             let block = Block::HorizontalRule {
                 src: Default::default(),
             };
+            let key = Key {
+                block: &block,
+                inset: 0,
+            };
             cache.entries.insert_new(
-                BlockMap::hash(&block),
-                block,
+                BlockMap::hash(key),
+                block.clone(),
+                0,
                 CachedRows {
                     lines: vec![Line::from("x")],
                     origins: vec![RowOrigin::chrome(None)],

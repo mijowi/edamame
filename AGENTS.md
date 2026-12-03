@@ -212,13 +212,15 @@ src/
     edit_ops.rs     # Action → EditorState mutations
     footnote_edit.rs, link.rs, list_edit/, table_edit.rs, table_edit_ops.rs
     mode.rs         # Mode enum: Preview | Rendered | Raw
-    mouse_ops/      # checkbox, coord (screen cell → rendered row), footnotes, links,
+    mouse_ops/      # checkbox, coord (screen cell → rendered row), details, footnotes, links,
                     #   selection, table_drag
     row_offset.rs   # rendered row + cell → buffer offset / line: shared by clicks, the
                     #   Preview scroll anchor and the Rendered scroll clamp
     state.rs        # owns Buffer, Cursor, History, Mode, ParsedDoc
     state_cursor_block.rs   # cursor-block lookup + reveal jitter suppression
     state_cursor_visual.rs  # move_up_visual / move_down_visual
+    state_details.rs        # `<details>` folds: toggling, auto-expand at the cursor, stepping
+                            #   over a collapsed body, reconciling choices across edits
     state_section_path.rs   # section_chain / section_anchor_line — heading breadcrumb
     state_source_lines.rs   # rendered-row → source-line map for the gutter
     state_viewport.rs       # scroll + viewport clamping
@@ -249,6 +251,8 @@ src/
                     #   maps through them
     highlight.rs    # syntect tokenizer: scope → TokenClass, char-indexed ranges,
                     #   size caps, incremental per-line ParseState reuse
+    details.rs      # `<details>` recognizers (opener / summary / closer scanners), DetailsId,
+                    #   DetailsState (the session's open / closed choices)
     html_comment.rs # HTML comments by the HTML standard's rules: comments (ranges, for the
                     #   renderer's dimming) and is_comment_only (what the parser hides)
     destination.rs  # link destinations: local_image_urls (the document's own images),
@@ -259,11 +263,13 @@ src/
                     #   references via RefLabels)
     label.rs        # normalize_label: link / footnote labels as CommonMark matches them
     parse_offsets.rs # byte spans from pulldown-cmark; RangeTracker depth-0 scanner
-    parser.rs (+ parser/{post_pass,stream}.rs)   # → Vec<Block>; parse_document
+    parser.rs (+ parser/{details,post_pass,stream}.rs)   # → Vec<Block>; parse_document
                     #   (single-pass blocks + ranges + positions + line index + link labels;
                     #   parse_raw_with_ranges is its blocks-and-ranges half); promotions.  stream.rs
-                    #   records SrcLines / spans from pulldown-cmark's event offsets
-    render_cache.rs # memoization keyed by Block value + settings fingerprint
+                    #   records SrcLines / spans from pulldown-cmark's event offsets; details.rs
+                    #   pairs top-level `<details>` tags (the body stays top-level) and resolves
+                    #   each block's Fold
+    render_cache.rs # memoization keyed by Block value + section indent + settings fingerprint
     row_origin.rs   # RowOrigin (lines + column relation per rendered row), RowSink
     renderer.rs (+ renderer/{list,table,util}.rs)  # Vec<Block> → Vec<Line<'static>>
     segment_break.rs # whether a joined soft break renders as a space or as nothing (CJK);
@@ -379,6 +385,7 @@ These decisions are easy to break if you don't know they exist. Each subsystem's
 - [Blockquotes](docs/dev/blockquotes.md) — base-style layering over already-rendered lines and the background wash
 - [Syntax highlighting](docs/dev/syntax-highlighting.md) — the syntect tokenizer, the three caps, the grammar budget, and two-sided incremental reuse
 - [Footnote reference markers](docs/dev/footnotes.md) — plain-ASCII markers and how adjacent references fuse into one
+- [Collapsible `<details>` sections](docs/dev/details.md) — the flat layout (body blocks stay top-level, a `Fold` per block), state baked into the AST, and keeping the cursor out of a collapsed body
 - [In-app documentation](docs/dev/in-app-docs.md) — the embedded manual: pathless read-only pages, relative-link and fragment resolution
 - [Inline links in modal bodies](docs/dev/modal-links.md) — clickable, Tab-focusable links in modal prose and the wrapping port that places them
 - [Table widths and wrapping](docs/dev/tables.md) — terminal cells as the one width unit, the one shared wrap, and the two pipe-position units

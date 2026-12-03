@@ -11,6 +11,9 @@ impl EditorState {
     /// **buffer line** (not block), so a fifty-line table reveals row by row with the same
     /// delay as a one-line paragraph.
     pub fn update_cursor_block(&mut self) {
+        // A cursor arriving inside a collapsed `<details>` section opens it, before anything
+        // below asks which row shows it.
+        self.expand_details_at_cursor();
         let cursor_byte = self.buffer.rope().char_to_byte(self.cursor.offset);
         let previous_block_idx = self.cursor_block_idx;
         self.cursor_block_idx = self.parsed.source_map.block_for_byte(cursor_byte);

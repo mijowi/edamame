@@ -780,7 +780,12 @@ fn indent_and_skip(parsed: &ParsedDoc, block: usize, line: usize) -> Option<(Ind
     let ast = parsed.real_block_for_byte(range_start)?;
     let first_line = parsed.byte_to_line(range_start);
     let rel = to_u32(line);
-    let src = leaf_at(ast, rel).and_then(Block::src)?;
+    // A `<details>` section's body renders behind its indent, and reveals behind it too.
+    let inset = parsed.fold_at_range_start(range_start).inset();
+    let Some(src) = leaf_at(ast, rel).and_then(Block::src) else {
+        // A section's own tag lines: no leaf, but indented like their disclosure row.
+        return (inset > 0).then_some((Indent::hanging(inset).with_lead(inset), 0));
+    };
     let text_of = |l: usize| parsed.source_line(first_line + l);
     let chars: Vec<char> = text_of(line).chars().collect();
     // The painted text starts at the range start on the block's first line.
@@ -810,8 +815,9 @@ fn indent_and_skip(parsed: &ParsedDoc, block: usize, line: usize) -> Option<(Ind
     } else {
         0
     };
-    // Only a line with a prefix of its own is padded: a lazy continuation, written flush, shows
-    // as written rather than gaining an indent the file doesn't have.
+    // Only a line with a prefix of its own is padded to its rendered column, which counts the
+    // section indent: a lazy continuation, written flush, shows as written rather than gaining an
+    // indent the file doesn't have.  Anything else in a section stands behind the section's.
     let lead = own_col
         .filter(|_| prefix > 0)
         .and_then(|_| {
@@ -828,7 +834,7 @@ fn indent_and_skip(parsed: &ParsedDoc, block: usize, line: usize) -> Option<(Ind
                 ColOrigin::Chrome => None,
             }
         })
-        .unwrap_or(0);
+        .unwrap_or(inset);
     let indent = Indent {
         lead,
         hang: lead + prefix + own_indent,

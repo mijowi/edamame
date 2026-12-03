@@ -122,6 +122,17 @@ still split the lines.
 
 Move the cursor into either paragraph and it reveals your real source, line for line.
 
+## Collapsible sections
+
+<details>
+<summary>Why not just use an HTML viewer?</summary>
+
+Because `<details>` bodies are **Markdown**, and edamame keeps them editable: move the cursor inside and the section opens.
+
+![A dog in a field](./dog.jpg)
+
+</details>
+
 ## Images and diagrams
 
 edamame renders Mermaid diagrams and images inline when the terminal supports an image protocol.

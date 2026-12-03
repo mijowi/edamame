@@ -11,6 +11,7 @@ use crate::editor::vim_ops::SubstitutePreview;
 use crate::editor::Mode;
 use crate::editor::YankFlash;
 use crate::image::ImageCache;
+use crate::markdown::DetailsState;
 use crate::markdown::RenderCache;
 use crate::search::SearchState;
 
@@ -254,9 +255,14 @@ pub struct EditorState {
     /// Live-preview scratch for a column-resize drag: the table at `table_byte_start` renders
     /// with these widths without the buffer being touched.  Cleared on commit or cancel.
     pub live_table_widths: Option<(usize, Vec<Option<usize>>)>,
+    /// The session's open / closed choices for the document's `<details>` sections, resolved
+    /// into each parse.  Session-only: a newly opened file starts from its `open` attributes.
+    /// See `editor::state_details`.
+    pub details: DetailsState,
     /// The source line of the nested figure (an image, diagram or `$$` formula inside a list,
     /// quote or footnote) the cursor is revealing, which the parse leaves as its source.  The
-    /// nested counterpart of [`Self::image_reveal`]; kept by [`Self::sync_image_reveal`].
+    /// nested counterpart of [`Self::image_reveal`]; kept by [`Self::sync_image_reveal`].  A
+    /// figure in a `<details>` section's body is a top-level block, so it reveals as one.
     pub figure_hold: Option<usize>,
     /// From `config.table.row_striping`; re-read on every `refresh_parsed`.
     pub row_striping: bool,
@@ -461,6 +467,7 @@ impl EditorState {
             diagrams_enabled: true,
             parsed_version: 0,
             live_table_widths: None,
+            details: DetailsState::default(),
             figure_hold: None,
             row_striping: false,
             big_h1: false,
@@ -1004,6 +1011,16 @@ impl EditorState {
 
     /// Re-parse and re-render after an edit.  Called automatically by `edit_ops`.
     pub(crate) fn refresh_parsed(&mut self) {
+        // An edit that added or removed a `<details>` section shifts the ids after it; move the
+        // user's open / closed choices with them, which takes one more build.
+        let old = self.rebuild_parsed();
+        if !self.details.overrides.is_empty() && self.reconcile_details(&old) {
+            self.rebuild_parsed();
+        }
+    }
+
+    /// [`Self::refresh_parsed`]'s one build.  Returns the parse it replaced.
+    fn rebuild_parsed(&mut self) -> ParsedDoc {
         let content = self.buffer.contents();
         // Row-override closure over the image cache; see `ImageCache::reserved_rows` for the
         // per-status decision.  A `Pending` entry answers `None` so the renderer falls back to
@@ -1047,7 +1064,7 @@ impl EditorState {
         // Reflow applies per `want_reflow`.  It rides in `RenderSettings`, so a mode switch that
         // changes it clears the render cache; `sync_reflow_for_mode` triggers the reparse.
         let reflow_paragraphs = self.want_reflow();
-        self.parsed = ParsedDoc::build_with_hold(
+        let parsed = ParsedDoc::build_with_details(
             &content,
             self.theme,
             self.preserve_blank_lines,
@@ -1061,8 +1078,10 @@ impl EditorState {
             self.diagrams_enabled,
             reflow_paragraphs,
             Some(&mut self.render_cache),
+            &self.details,
             self.figure_hold,
         );
+        let replaced = std::mem::replace(&mut self.parsed, parsed);
         self.parsed_reflow = reflow_paragraphs;
         self.parsed_version = self.parsed_version.wrapping_add(1);
         self.parsed_dirty = false;
@@ -1103,14 +1122,16 @@ impl EditorState {
         // and a scrolled reader would otherwise be left past the last row, where the viewport
         // paints nothing.  Clamping here covers every rebuild, not just the image one.
         self.clamp_scroll_to_document();
+        replaced
     }
 
     /// Rebuild the diff's rendered new-side parse.  No-op outside a review.
     ///
     /// Uses exactly `refresh_parsed`'s render settings, so a rendered context row paints
-    /// identically here and in Preview.  Three deliberate differences:
+    /// identically here and in Preview.  Four deliberate differences:
     ///
     /// - `live_table_widths: None` — the column-drag preview belongs to the editor's document.
+    /// - every `<details>` section expanded, so no change hides behind a fold.
     /// - a dedicated [`Self::diff_render_cache`] (see its doc).
     /// - no `images.gc()` — that would evict the *editor* document's URLs; `refresh_parsed` owns
     ///   the GC and unions both parses into its live set.
@@ -1141,7 +1162,7 @@ impl EditorState {
                 }
                 images.reserved_rows(url, max_w, max_h, font_size)
             };
-            ParsedDoc::build_with_overrides(
+            ParsedDoc::build_with_details(
                 &content,
                 self.theme,
                 self.preserve_blank_lines,
@@ -1156,6 +1177,10 @@ impl EditorState {
                 // Diff review has its own parse and never reflows.
                 false,
                 Some(&mut self.diff_render_cache),
+                // Nor folds: a change hidden in a collapsed section would go unreviewed.
+                &DetailsState::all_expanded(),
+                // Diff review has no cursor reveal.
+                None,
             )
         };
         self.diff

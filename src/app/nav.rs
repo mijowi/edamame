@@ -212,19 +212,24 @@ impl App {
         }
     }
 
-    /// Rendered-line index of the heading `fragment` names in the currently
-    /// loaded document, if any.  Both the in-document `#anchor` path and the
-    /// cross-file deep link resolve through here, so they can't drift.
+    /// Expand any collapsed `<details>` sections hiding the heading `fragment` names in the
+    /// currently loaded document, then return its rendered-line index, if any.  Not a pure
+    /// lookup: the expansion changes the layout, so call it once per jump, when the jump is
+    /// meant.  Both the in-document `#anchor` path and the cross-file deep link resolve through
+    /// here, so they can't drift.
     ///
     /// The matching rules are [`crate::document::ParsedDoc::heading_line`]'s.
-    pub(super) fn heading_line_for_fragment(&self, fragment: &str) -> Option<usize> {
+    pub(super) fn reveal_heading_for_fragment(&mut self, fragment: &str) -> Option<usize> {
+        if let Some(byte) = self.editor.parsed.heading_byte(fragment) {
+            self.editor.expand_details_at_byte(byte);
+        }
         self.editor.parsed.heading_line(fragment)
     }
 
     /// Scroll so `slug`'s heading sits at the viewport top, moving the cursor
     /// onto it in editing modes.  No-op for a slug not in the anchor table.
     pub(super) fn scroll_to_heading(&mut self, slug: &str, doc_height: usize, doc_width: usize) {
-        let Some(line_idx) = self.heading_line_for_fragment(slug) else {
+        let Some(line_idx) = self.reveal_heading_for_fragment(slug) else {
             return;
         };
         // So `NavigateBack` returns to the link.  Tagged `None`: a heading
@@ -267,6 +272,9 @@ impl App {
         doc_height: usize,
         doc_width: usize,
     ) {
+        if let Some(&byte) = self.editor.parsed.details_footnote_bytes.get(label) {
+            self.editor.expand_details_at_byte(byte);
+        }
         let Some(&line_idx) = self.editor.parsed.footnote_anchors.get(label) else {
             return;
         };
@@ -403,7 +411,7 @@ impl App {
         let Some(fragment) = self.startup_anchor.take() else {
             return;
         };
-        match self.heading_line_for_fragment(&fragment) {
+        match self.reveal_heading_for_fragment(&fragment) {
             Some(line_idx) => self.scroll_to_rendered_line(line_idx, doc_height, doc_width),
             None => self.flash(
                 format!("No section '#{fragment}' in this document"),
@@ -462,7 +470,7 @@ impl App {
         // The new editor was built at a default width; the anchor table and the
         // scroll arithmetic want the live one.
         self.editor.set_viewport_width(doc_width);
-        match self.heading_line_for_fragment(&fragment) {
+        match self.reveal_heading_for_fragment(&fragment) {
             Some(line_idx) => self.scroll_to_rendered_line(line_idx, doc_height, doc_width),
             None => self.flash(
                 format!("No section '#{fragment}' in this document"),
@@ -813,6 +821,35 @@ mod tests {
     }
 
     #[test]
+    fn heading_anchor_inside_a_collapsed_section_opens_it() {
+        let src = "Intro.\n\n".to_string()
+            + &"filler\n\n".repeat(30)
+            + "<details>\n<summary>More</summary>\n\n## Inner\n\nText.\n\n</details>\n";
+        let mut app = app_with_buffer(&src, 0);
+        assert!(app.editor.parsed.details[0].collapsed);
+        app.scroll_to_heading("inner", H, W);
+        assert!(!app.editor.parsed.details[0].collapsed);
+        let line = app.editor.parsed.heading_line("inner").expect("anchored");
+        assert_eq!(
+            app.editor.scroll,
+            app.editor.parsed.visual_rows_before(line, W),
+            "the heading itself is at the top, not its section's summary"
+        );
+    }
+
+    #[test]
+    fn footnote_definition_inside_a_collapsed_section_opens_it() {
+        let src = "Intro[^n].\n\n".to_string()
+            + &"filler\n\n".repeat(30)
+            + "<details>\n\n[^n]: Note.\n\n</details>\n";
+        let mut app = app_with_buffer(&src, 0);
+        assert!(app.editor.parsed.details[0].collapsed);
+        app.follow_footnote_reference("n", H, W);
+        assert!(!app.editor.parsed.details[0].collapsed);
+        assert!(app.editor.scroll > 0);
+    }
+
+    #[test]
     fn footnote_reference_follow_jumps_to_definition_and_back_returns() {
         let src = "Intro[^1] text.\n\n".to_string()
             + &"filler\n\n".repeat(30)
@@ -991,7 +1028,7 @@ mod tests {
                 "{button}: the fragment must survive the guard — landed at the top instead"
             );
             assert_eq!(
-                app.heading_line_for_fragment("deep-section")
+                app.reveal_heading_for_fragment("deep-section")
                     .map(|l| app.editor.parsed.visual_rows_before(l, W)),
                 Some(app.editor.scroll),
                 "{button}: the viewport must sit on the linked heading"
@@ -1875,10 +1912,11 @@ fn main() {}
             "the restore left the viewport for the anchor"
         );
         app.apply_startup_anchor(H, W);
+        let setup = app
+            .reveal_heading_for_fragment("setup")
+            .expect("setup heading");
         assert_eq!(
-            app.editor.scroll,
-            app.heading_line_for_fragment("setup")
-                .expect("setup heading"),
+            app.editor.scroll, setup,
             "the anchor lands on its section, unopposed on this and every later frame"
         );
     }

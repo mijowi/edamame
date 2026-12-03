@@ -1,5 +1,8 @@
+pub mod details;
 pub mod post_pass;
 mod stream;
+
+pub use details::{group_details, resolve_details, TopLevel};
 
 pub use post_pass::{
     attach_nested_tui_columns_comments, attach_trailing_tui_columns_comments,
@@ -27,7 +30,9 @@ thread_local! {
     pub(crate) static BLOCK_PARSE_COUNT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-/// Parse a Markdown string into a list of `Block` AST nodes.
+/// Parse a Markdown string into a list of `Block` AST nodes.  `<details>` sections stay raw HTML:
+/// only [`crate::document::ParsedDoc`] groups them, since showing one takes the session's
+/// open / closed state.
 pub fn parse(text: &str) -> Vec<Block> {
     let mut blocks = parse_raw(text);
     // The comment promotion must run first so the merge can find comments by their new

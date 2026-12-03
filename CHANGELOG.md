@@ -10,6 +10,7 @@ Contributors: see [docs/dev/releasing.md](docs/dev/releasing.md) for how these n
 
 ### Added
 
+- Collapsible `<details>` sections. A section expands or collapses with a click on the summary or closing `▴`, or `Ctrl-Space` while inside. Sections start collapsed unless they have the `open` attribute. **Expand/collapse all sections** added to the command palette.
 - Images, Mermaid diagrams and single `$$` formulas inside list items, quotes and footnotes render as pictures, as they do at the top level. Before, an image there showed as a placeholder and a diagram as its code.
 
 ### Changed

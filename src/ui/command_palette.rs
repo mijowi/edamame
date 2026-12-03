@@ -205,7 +205,9 @@ fn section_of(action: &Action) -> &'static str {
         | Action::ToggleVisualLineNav
         | Action::ToggleVimMode
         | Action::ToggleLimitWidth
-        | Action::ToggleDiffOnChange => "View",
+        | Action::ToggleDiffOnChange
+        | Action::ToggleDetails
+        | Action::ToggleAllDetails => "View",
         Action::FollowLinkUnderCursor
         | Action::NavigateBack
         | Action::NavigateForward

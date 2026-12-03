@@ -1,13 +1,14 @@
 //! Apply [`MouseAction`] values to the editor state.
 //!
 //! Mirrors `edit_ops` for mouse input: click placement, drag selection, word/line chords,
-//! wheel scrolling, checkbox toggles, table gestures.  Screen coordinates are translated here
-//! (`coord` finds the row a click hits), then mapped to a buffer offset by
+//! wheel scrolling, checkbox and `<details>` toggles, table gestures.  Screen coordinates are
+//! translated here (`coord` finds the row a click hits), then mapped to a buffer offset by
 //! [`row_offset`](crate::editor::row_offset); the `mouse.rs` dispatcher only sees
 //! document-area-relative cells.
 
 mod checkbox;
 mod coord;
+mod details;
 mod footnotes;
 mod links;
 mod selection;
@@ -32,6 +33,7 @@ use self::coord::{
     click_to_char_offset, preview_table_cell_band, rendered_click_to_line_col,
     rendered_line_at_row, table_cell_char_range_at,
 };
+use self::details::{details_at_click, toggle_details_at};
 use self::links::{follow_footnote_at_click, follow_link_at_click, link_at_rendered_pos};
 use self::selection::{
     expand_selection_to_inline_markers, select_line_at_cursor, select_word_at_cursor,
@@ -157,6 +159,9 @@ pub fn hit_test_clickable_non_link(
     if footnotes::back_link_glyph_at_click(state, col, row).is_some() {
         return true;
     }
+    if details_at_click(state, c, r).is_some() {
+        return true;
+    }
 
     // Hover hitbox must match the toggle hitbox in `toggle_checkbox_at`
     // (`item.start..task_box + 3`, so the bullet itself shows the click cursor).
@@ -191,7 +196,9 @@ fn apply_preview_action(
 ) {
     match action {
         MouseAction::Click { col, row, .. } => {
-            if follow_link_at_click(state, col, row, viewport_width) {
+            if follow_link_at_click(state, col, row, viewport_width)
+                || toggle_details_at(state, col as usize, row as usize)
+            {
                 *drag_target = None;
                 state.drag_in_progress = false;
                 return;
@@ -543,7 +550,9 @@ pub fn apply(
                 return;
             }
 
-            if toggle_checkbox_at(state, col as usize, row as usize, viewport_width) {
+            if toggle_checkbox_at(state, col as usize, row as usize, viewport_width)
+                || toggle_details_at(state, col as usize, row as usize)
+            {
                 *drag_target = None;
                 state.drag_in_progress = false;
                 return;

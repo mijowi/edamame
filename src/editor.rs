@@ -9,6 +9,7 @@ pub mod row_offset;
 pub mod state;
 pub mod state_cursor_block;
 pub mod state_cursor_visual;
+pub mod state_details;
 pub mod state_section_path;
 pub mod state_source_lines;
 pub mod state_viewport;

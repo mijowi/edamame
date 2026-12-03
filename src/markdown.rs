@@ -1,6 +1,7 @@
 pub mod ast;
 pub mod cell_overlay;
 pub mod destination;
+pub mod details;
 pub mod footnote_numbers;
 pub mod highlight;
 pub mod html_comment;
@@ -16,14 +17,15 @@ pub mod table_layout;
 
 pub use ast::{heading_slug_text, inlines_to_plain, Block, Inline, LineSpan, SrcLines};
 pub use destination::{escape_destination, escape_destination_in_table, local_image_urls};
+pub use details::{DetailsId, DetailsState, Fold};
 pub use footnote_numbers::FootnoteNumbers;
 pub use inline_col_map::{strip_atx_closing, InlineColMap, RefLabels};
 pub use parser::{
     attach_nested_tui_columns_comments, attach_trailing_tui_columns_comments,
-    display_math_block_body, parse, parse_document, parse_raw_with_ranges,
+    display_math_block_body, group_details, parse, parse_document, parse_raw_with_ranges,
     promote_diagram_code_blocks, promote_diagram_fences, promote_display_math_paragraphs,
     promote_html_comments, promote_image_paragraphs, reconstruct_broken_display_math,
-    split_display_math_paragraphs, DocParse, Hold,
+    resolve_details, split_display_math_paragraphs, DocParse, Hold, TopLevel,
 };
 pub use render_cache::RenderCache;
 pub use renderer::{ImageRowOverride, Renderer};

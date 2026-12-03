@@ -86,7 +86,7 @@ Formatting acts on a **non-empty, single-line selection** and toggles — runnin
 
 | Key | Action |
 |---|---|
-| `Ctrl-Space` | Toggle task checkbox |
+| `Ctrl-Space` | Toggle task checkbox; inside a `<details>` section, expand or collapse it |
 | `Ctrl-Enter` | Follow the link under the cursor |
 | `Alt-←` / `Alt-→` | Navigation history back / forward — *only outside a table* |
 
@@ -157,14 +157,15 @@ These are reachable from the command palette (`Ctrl-P`), or you can bind them yo
 
 ![The command palette listing available commands](https://raw.githubusercontent.com/mijowi/mijowi.com/refs/heads/main/edamame/media/command_palette.jpg)
 
-**Files** — Save as…, Open in external editor, Export HTML
-**Overlays** — Settings, Keybindings, Welcome / terminal setup, Markdown cheat sheet, About, Check for updates, Switch theme, Create custom theme
-**Documentation** — Help: Documentation (the index), and one entry per page: Docs: Getting started, Editing, Keybindings, Configuration, Themes, Vim mode, Security
-**Insert** — Link, Image, Footnote
-**Fix-ups** — Delete footnote, Renumber footnotes, Fix list numbering
-**Toggles** — Vim mode, Autosave, Big H1, Line numbers, Blink cursor, Visual line navigation, Limit editor width, Diff on external change, Table buttons
+**Files** — Save as…, Open in external editor, Export HTML  
+**Overlays** — Settings, Keybindings, Welcome / terminal setup, Markdown cheat sheet, About, Check for updates, Switch theme, Create custom theme  
+**Documentation** — Help: Documentation (the index), and one entry per page: Docs: Getting started, Editing, Keybindings, Configuration, Themes, Vim mode, Security  
+**Insert** — Link, Image, Footnote  
+**Fix-ups** — Delete footnote, Renumber footnotes, Fix list numbering  
+**Toggles** — Vim mode, Autosave, Big H1, Line numbers, Blink cursor, Visual line navigation, Limit editor width, Diff on external change, Table buttons  
+**View** — Expand/collapse all sections  
 
-A handful of actions are not in the palette either, because they only make sense as a held-down key. Bind them in `keybindings.toml` if you want them: `ScrollUp`, `ScrollDown`, `MoveLineStart`, and the unconditional table-cell moves `TableNextCell`, `TableNextRow`, `TablePrevRow`.
+A handful of actions are not in the palette either, because they only make sense as a held-down key. Bind them in `keybindings.toml` if you want them: `ScrollUp`, `ScrollDown`, `MoveLineStart`, the unconditional table-cell moves `TableNextCell`, `TableNextRow`, `TablePrevRow`, and `ToggleDetails`, which expands or collapses a section.
 
 "Open config folder" is not in the palette either — it is the first row of the settings overlay, where people go looking for config paths anyway.
 

@@ -45,7 +45,7 @@ pub(super) fn infos_in_viewport_window(
     image_blocks
         .iter()
         .filter_map(|info| {
-            // Empty for an image that drew no rows: nothing to show.
+            // Empty for an image inside a collapsed `<details>` section: nothing to show yet.
             let range = info.rows.clone();
             if range.is_empty() {
                 return None;

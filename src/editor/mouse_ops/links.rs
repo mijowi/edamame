@@ -154,9 +154,9 @@ pub(super) fn link_at_rendered_pos(
         .map(|earlier| link_run_ranges(earlier, theme).len())
         .sum();
 
-    // The parse's own block, not a re-parse of its source: the runs must pair with the rows this
-    // parse rendered, which a re-parse can't reproduce (a nested figure the cursor holds as
-    // source, a diagram or formula only the full build promotes).
+    // The parse's own block, not a re-parse of its source: the block carries state the source
+    // doesn't (a `<details>` section collapsed this session renders no body runs), and the runs
+    // must pair with the rows this parse rendered.
     let block = state.parsed.real_block_for_byte(block_range.start)?;
     let mut runs_in_block: Vec<LinkRun> = Vec::new();
     crate::ui::link_view::collect_link_runs_from_block_public(

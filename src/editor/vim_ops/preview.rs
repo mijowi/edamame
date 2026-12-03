@@ -19,6 +19,7 @@ use crate::editor::vim_ops::ex::{
 };
 use crate::editor::vim_ops::vim_regex::translate_pattern;
 use crate::editor::EditorState;
+use crate::markdown::DetailsState;
 
 /// Matches past this count are left untouched; the scanned lines are still rewritten correctly.
 const MAX_PREVIEW_MATCHES: usize = 1_000;
@@ -43,6 +44,9 @@ pub struct SubstitutePreview {
     saved_cursor: usize,
     /// Viewport scroll at session start, restored on cancel only.
     saved_scroll: usize,
+    /// The `<details>` choices at session start, restored on every recompute and at the end:
+    /// parking on the first match opens its section.
+    saved_details: DetailsState,
 }
 
 /// One preview frame, computed against an unmodified buffer.  Pure data — the test surface.
@@ -149,18 +153,27 @@ pub fn update_substitute_preview(
     viewport_height: usize,
     viewport_width: usize,
 ) {
-    let (saved_cursor, saved_scroll, had_prior) = match editor.substitute_preview.take() {
-        Some(prior) => {
-            let saved = (prior.saved_cursor, prior.saved_scroll);
-            if !apply_revert(editor, prior) {
-                // Revert refused (version mismatch): end the session outright, since a "fresh"
-                // plan would stack edits on the orphaned preview text and stash a revert to it.
-                return;
+    let (saved_cursor, saved_scroll, saved_details, had_prior) =
+        match editor.substitute_preview.take() {
+            Some(mut prior) => {
+                let saved = (prior.saved_cursor, prior.saved_scroll);
+                let details = std::mem::take(&mut prior.saved_details);
+                if !apply_revert(editor, prior) {
+                    // Revert refused (version mismatch): end the session outright, since a
+                    // "fresh" plan would stack edits on the orphaned preview text and stash a
+                    // revert to it.
+                    return;
+                }
+                editor.restore_details(&details);
+                (saved.0, saved.1, details, true)
             }
-            (saved.0, saved.1, true)
-        }
-        None => (editor.cursor.offset, editor.scroll, false),
-    };
+            None => (
+                editor.cursor.offset,
+                editor.scroll,
+                editor.details.clone(),
+                false,
+            ),
+        };
 
     let plan = match parse_ex(input) {
         Ok(ExCommand::Substitute(sub)) => {
@@ -212,6 +225,7 @@ pub fn update_substitute_preview(
         applied_version,
         saved_cursor,
         saved_scroll,
+        saved_details,
     });
 }
 
@@ -220,12 +234,14 @@ pub fn update_substitute_preview(
 /// restores the scroll — false on submit, where `execute_substitute` places the view.  A refused
 /// revert restores neither: the buffer holds foreign text the saved positions don't belong to.
 pub fn clear_substitute_preview(editor: &mut EditorState, restore_view: bool) -> bool {
-    let Some(preview) = editor.substitute_preview.take() else {
+    let Some(mut preview) = editor.substitute_preview.take() else {
         return false;
     };
     let saved_cursor = preview.saved_cursor;
     let saved_scroll = preview.saved_scroll;
+    let saved_details = std::mem::take(&mut preview.saved_details);
     if apply_revert(editor, preview) {
+        editor.restore_details(&saved_details);
         editor.restore_view(saved_cursor, restore_view.then_some(saved_scroll));
     }
     true

@@ -192,7 +192,8 @@ mod positions {
     use edamame::markdown::ast::ListItem;
     use edamame::markdown::parse_offsets::DocParser;
     use edamame::markdown::{
-        display_math_block_body, parse_raw_with_ranges, Block, LineSpan, SrcLines,
+        display_math_block_body, group_details, parse_document, parse_raw_with_ranges,
+        promote_html_comments, Block, DocParse, LineSpan, SrcLines, TopLevel,
     };
     use pulldown_cmark::{Event, Tag, TagEnd};
 
@@ -508,13 +509,43 @@ mod positions {
         if blocks.len() != ranges.len() {
             return Err("blocks and ranges must stay 1:1".into());
         }
-        for (block, range) in blocks.iter().zip(&ranges) {
+        check_blocks(&blocks, &ranges, &lines, &content, src)?;
+        // Grouping `<details>` sections merges a standalone summary into its opener and splits a
+        // closer's HTML block: every position must still match the events.
+        let DocParse {
+            mut blocks,
+            mut ranges,
+            line_starts,
+            ..
+        } = parse_document(src);
+        promote_html_comments(&mut blocks);
+        group_details(
+            &mut blocks,
+            TopLevel {
+                ranges: &mut ranges,
+                line_starts: &line_starts,
+            },
+        );
+        if blocks.len() != ranges.len() {
+            return Err("grouping must keep blocks and ranges 1:1".into());
+        }
+        check_blocks(&blocks, &ranges, &lines, &content, src)
+    }
+
+    fn check_blocks(
+        blocks: &[Block],
+        ranges: &[std::ops::Range<usize>],
+        lines: &Lines<'_>,
+        content: &Content<'_>,
+        src: &str,
+    ) -> Result<(), String> {
+        for (block, range) in blocks.iter().zip(ranges) {
             let base = lines.line_of(range.start);
             // Every line the range touches, a trailing blank one included: an unclosed
             // fence's text can run onto it.
             let last = lines.line_of(range.end.saturating_sub(1).max(range.start));
             let n = (last - base + 1) as u32;
-            check_block(block, base, n, &content, src).map_err(|e| format!("{e}\nin {src:?}"))?;
+            check_block(block, base, n, content, src).map_err(|e| format!("{e}\nin {src:?}"))?;
         }
         Ok(())
     }

@@ -464,6 +464,8 @@ pub fn apply(
             if let Some(offset) = state.history.undo(&mut state.buffer) {
                 state.cursor.offset = offset.min(state.buffer.len_chars());
                 state.refresh_parsed();
+                // Before the scroll below: an undo may land in a collapsed section.
+                state.expand_details_at_cursor();
                 // Don't clear dirty here: the buffer may still differ from disk.
                 state.ensure_cursor_visible(viewport_height, viewport_width);
             }
@@ -472,6 +474,7 @@ pub fn apply(
             if let Some(offset) = state.history.redo(&mut state.buffer) {
                 state.cursor.offset = offset.min(state.buffer.len_chars());
                 state.refresh_parsed();
+                state.expand_details_at_cursor();
                 state.ensure_cursor_visible(viewport_height, viewport_width);
             }
         }
@@ -555,6 +558,13 @@ pub fn apply(
             enter_edit_if_preview(state, viewport_height, viewport_width);
             list_toggle_checkbox(state);
         }
+
+        // ── Collapsible sections ─────────────────────────────────
+        // View state, not an edit: neither enters edit mode.
+        Action::ToggleDetails => {
+            state.toggle_details_at_cursor();
+        }
+        Action::ToggleAllDetails => state.toggle_all_details(viewport_width),
 
         // ── Table editing ────────────────────────────────────────
         Action::TableNextCell => {
@@ -642,6 +652,10 @@ pub fn apply(
         }
         _ => {}
     }
+
+    // A backstop for any path above that moves the cursor without `update_cursor_block` (which
+    // runs the same check): the cursor never rests inside a collapsed `<details>` body.
+    state.expand_details_at_cursor();
 
     // Keep any surrounding ordered list's source numbering monotonic.  Skipped for Undo/Redo
     // (they must stay exact inverses) and outside Rendered (Raw is deliberately raw).
@@ -1063,6 +1077,10 @@ fn block_allows_inline_markdown_at(state: &mut EditorState, char_offset: usize) 
     // A typing burst defers the re-parse; flush so classification sees fresh ranges.
     state.flush_parsed_if_dirty();
     let byte = state.buffer.rope().char_to_byte(char_offset);
+    // A `<details>` section's tag lines are HTML, however its body is classified.
+    if state.parsed.details.iter().any(|d| d.on_tag_line(byte)) {
+        return false;
+    }
     let Some(block) = state.parsed.real_block_for_byte(byte) else {
         // Blank line or EOF: the snippet becomes its own paragraph, ideal for an image.
         return true;
@@ -1609,6 +1627,21 @@ fn list_toggle_checkbox(state: &mut EditorState) {
         return;
     };
     apply_byte_delta(state, res.delta, res.cursor_byte);
+}
+
+/// True when the cursor is on a *task* list item; plain bullets have no checkbox to toggle.  The
+/// hint line and `App::normalize_context_action` ask it, so `Ctrl-Space` on a task item inside a
+/// `<details>` section toggles the checkbox, not the section.
+pub fn cursor_on_task_item(state: &EditorState) -> bool {
+    let cursor_byte = state.buffer.rope().char_to_byte(state.cursor.offset);
+    let source = state.buffer.contents();
+    let Some(list) = crate::editor::list_edit::find_list_at(&source, cursor_byte) else {
+        return false;
+    };
+    list.items
+        .iter()
+        .find(|it| cursor_byte >= it.start && cursor_byte <= it.end)
+        .is_some_and(|it| it.task.is_some())
 }
 
 /// Flashed when a counted paste would exceed [`MAX_PASTE_BYTES`](crate::constants::MAX_PASTE_BYTES).

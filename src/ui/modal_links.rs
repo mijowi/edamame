@@ -33,7 +33,7 @@ pub(crate) struct ModalLinkTarget {
     /// The page to open.
     pub(crate) id: DocId,
     /// The section within it: a GFM slug, matched exactly — see
-    /// [`crate::app::App::heading_line_for_fragment`].
+    /// [`crate::app::App::reveal_heading_for_fragment`].
     pub(crate) fragment: Option<&'static str>,
 }
 

@@ -59,6 +59,13 @@ pub(super) const CATEGORIES: &[(&str, &[(Action, &str)])] = &[
     ),
     ("List", &[(Action::ToggleCheckbox, "Toggle checkbox")]),
     (
+        "Sections",
+        &[
+            (Action::ToggleDetails, "Expand/collapse"),
+            (Action::ToggleAllDetails, "Expand/collapse all"),
+        ],
+    ),
+    (
         "Table",
         &[
             (Action::TableNextCell, "Next cell"),

@@ -80,6 +80,13 @@ pub enum Action {
     Quit,
     // ── List editing ───────────────────────────────────────────────
     ToggleCheckbox,
+    // ── Collapsible sections ───────────────────────────────────────
+    /// Expand or collapse the innermost `<details>` section around the cursor.  Unbound by
+    /// default: `ToggleCheckbox`'s chord does it inside a section, off a task item
+    /// (`App::normalize_context_action`).
+    ToggleDetails,
+    /// Expand every `<details>` section if any is collapsed, otherwise collapse them all.
+    ToggleAllDetails,
     // ── Table editing ──────────────────────────────────────────────
     // Cell navigation.  Tab/Shift+Tab/Enter keep their normal behavior outside a table;
     // edit_ops redirects them when the cursor is inside one.
@@ -316,7 +323,7 @@ action_variants! {
     Undo, Redo,
     Save, SaveAs, Open,
     EnterEditMode, ExitToPreview, ToggleRawMode, Quit,
-    ToggleCheckbox,
+    ToggleCheckbox, ToggleDetails, ToggleAllDetails,
     TableNextCell, TablePrevCell, TableNextRow, TablePrevRow,
     TableMoveRowUp, TableMoveRowDown, TableMoveColumnLeft, TableMoveColumnRight,
     TableInsertRowAbove, TableInsertRowBelow,

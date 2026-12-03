@@ -2,6 +2,7 @@ use std::ops::Range;
 
 use pulldown_cmark::HeadingLevel;
 
+use super::details::DetailsId;
 use super::footnote_numbers::FootnoteNumbers;
 use super::segment_break;
 
@@ -131,6 +132,17 @@ impl SrcLines {
     pub fn span(&self) -> Range<u32> {
         self.first..self.first.saturating_add(to_u32(self.len()))
     }
+
+    /// The leaf's first `k` lines and the rest, each starting where it does now: a `</details>`
+    /// line split from the comment under it (#107).
+    pub fn split_at(&self, k: usize) -> (SrcLines, SrcLines) {
+        let cols: Vec<Option<u32>> = self.cols().collect();
+        let k = k.min(cols.len());
+        (
+            SrcLines::new(self.first, &cols[..k]),
+            SrcLines::new(self.first.saturating_add(to_u32(k)), &cols[k..]),
+        )
+    }
 }
 
 /// Reads as the per-line list it stands for, whichever form stores it.
@@ -236,10 +248,35 @@ pub enum Block {
         /// reference definitions, which render nothing.  Usually empty.
         hidden: Vec<u32>,
     },
+    /// The opening lines of a collapsible `<details>` section: `<details …>` through the
+    /// `</summary>` line (a standalone summary block and any blank line before it included).
+    /// Renders as the disclosure row.  The section's body stays the top-level blocks after it,
+    /// through the matching [`Block::DetailsClose`]: `parser::group_details` pairs them, and
+    /// `parser::resolve_details` says which are hidden.  See `docs/dev/details.md`.
+    DetailsOpen {
+        /// Set by `parser::resolve_details`, with `collapsed`.
+        id: DetailsId,
+        /// The `<summary>` as one line of plain text; empty for none.
+        summary: String,
+        /// The opener carries the `open` attribute.
+        open: bool,
+        /// Whether this parse shows the section collapsed: never read from the source, but
+        /// resolved from the session's choices, so the value (and the render cache key) says
+        /// how it renders.
+        collapsed: bool,
+        /// The opening lines, from the block's first.
+        span: LineSpan,
+    },
+    /// A `<details>` section's `</details>` line.  Renders as the end marker while the section
+    /// is expanded, and nothing (it is hidden) while it is collapsed.
+    DetailsClose {
+        /// The one line, `0..1`.
+        span: LineSpan,
+    },
 }
 
 impl Block {
-    /// A leaf's [`SrcLines`]; `None` for a container.
+    /// A leaf's [`SrcLines`]; `None` for a container and for a `<details>` section's tag lines.
     pub fn src(&self) -> Option<&SrcLines> {
         match self {
             Block::Heading { src, .. }
@@ -251,9 +288,11 @@ impl Block {
             | Block::HtmlComment(_, src)
             | Block::ImageBlock { src, .. }
             | Block::MetadataBlock { src, .. } => Some(src),
-            Block::BlockQuote { .. } | Block::List { .. } | Block::FootnoteDefinition { .. } => {
-                None
-            }
+            Block::BlockQuote { .. }
+            | Block::List { .. }
+            | Block::FootnoteDefinition { .. }
+            | Block::DetailsOpen { .. }
+            | Block::DetailsClose { .. } => None,
         }
     }
 
@@ -268,7 +307,9 @@ impl Block {
         match self {
             Block::BlockQuote { span, .. }
             | Block::List { span, .. }
-            | Block::FootnoteDefinition { span, .. } => span.clone(),
+            | Block::FootnoteDefinition { span, .. }
+            | Block::DetailsOpen { span, .. }
+            | Block::DetailsClose { span } => span.clone(),
             leaf => leaf.src().map(SrcLines::span).unwrap_or_default(),
         }
     }

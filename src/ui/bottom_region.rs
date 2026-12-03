@@ -223,14 +223,36 @@ pub fn hint_line_for(state: &EditorState, keymap: &KeyMap, ctx: HintCtx) -> Hint
             let entries: Vec<(Action, &str)> = baseline.into_iter().flatten().collect();
             let mut chords = chords_from(keymap, &entries);
             // Each `insert(0, ..)` pushes the previous head back, so these run in REVERSE of the
-            // desired visual order: Link, Toggle, Back/fwd — narrowest trigger leftmost.  The
-            // `!cursor_in_table` guard matters for Raw, which has no early-returning table arm
-            // above; there `Alt+Left/Right` reorder columns rather than navigating history.
+            // desired visual order: Link, Expand/Collapse, Toggle, Back/fwd — narrowest trigger
+            // leftmost.  The `!cursor_in_table` guard matters for Raw, which has no early-returning
+            // table arm above; there `Alt+Left/Right` reorder columns rather than navigating
+            // history.
             if ctx.nav_available && !cursor_in_table(state) {
                 chords.insert(0, nav_chord());
             }
-            if cursor_on_task_item(state) {
+            let on_task = crate::editor::edit_ops::cursor_on_task_item(state);
+            if on_task {
                 if let Some(c) = chord_for(keymap, &Action::ToggleCheckbox, "Toggle") {
+                    chords.insert(0, c);
+                }
+            }
+            // Inside a `<details>` section: its own binding when it has one, else the checkbox
+            // chord, which toggles the section anywhere but on a task item.
+            let section = state
+                .details_at_cursor()
+                .and_then(|id| state.parsed.details.get(id.0 as usize));
+            if let Some(section) = section {
+                let label = if section.collapsed {
+                    "Expand"
+                } else {
+                    "Collapse"
+                };
+                let chord = chord_for(keymap, &Action::ToggleDetails, label).or_else(|| {
+                    (!on_task)
+                        .then(|| chord_for(keymap, &Action::ToggleCheckbox, label))
+                        .flatten()
+                });
+                if let Some(c) = chord {
                     chords.insert(0, c);
                 }
             }
@@ -659,19 +681,6 @@ fn cursor_in_table(state: &EditorState) -> bool {
     }
     let cursor_byte = state.buffer.rope().char_to_byte(state.cursor.offset);
     crate::editor::table_edit_ops::locate_table(state, cursor_byte).is_some()
-}
-
-/// True when the cursor is on a *task* list item; plain bullets have no checkbox to toggle.
-fn cursor_on_task_item(state: &EditorState) -> bool {
-    let cursor_byte = state.buffer.rope().char_to_byte(state.cursor.offset);
-    let source = state.buffer.contents();
-    let Some(list) = crate::editor::list_edit::find_list_at(&source, cursor_byte) else {
-        return false;
-    };
-    list.items
-        .iter()
-        .find(|it| cursor_byte >= it.start && cursor_byte <= it.end)
-        .is_some_and(|it| it.task.is_some())
 }
 
 /// True when the cursor sits inside a `[text](url)` link.  Uses the same `link_at_offset` scan as

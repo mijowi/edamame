@@ -5,8 +5,9 @@
 //! headings (ATX ones with or without a closing sequence), fenced and indented code (mermaid
 //! included), display math, raw HTML and
 //! comments, rules, tables (some with cells long enough to wrap), footnote definitions,
-//! blockquotes (with or without a space after `>`), and tight, loose or task lists with every
-//! marker style and start number, nested in one another.  No tabs: pulldown-cmark starts content
+//! blockquotes (with or without a space after `>`), tight, loose or task lists with every
+//! marker style and start number, and `<details>` sections (open or not, with or without a
+//! summary, some never closed), nested in one another.  No tabs: pulldown-cmark starts content
 //! mid-tab, which a raw char column cannot express, and the unit tests cover that case on its
 //! own.
 //!
@@ -68,6 +69,14 @@ pub enum Gen {
         children: Vec<Gen>,
         gaps: bool,
         spaced: bool,
+    },
+    /// A `<details>` section, its children blank-separated; `closed: false` leaves out the
+    /// `</details>`, as while typing it.
+    Details {
+        open: bool,
+        summary: bool,
+        children: Vec<Gen>,
+        closed: bool,
     },
     /// `loose` puts a blank line between items.
     List {
@@ -204,6 +213,18 @@ pub fn block() -> impl Strategy<Value = Gen> {
                     spaced,
                 }),
             (
+                any::<bool>(),
+                any::<bool>(),
+                prop::collection::vec(inner.clone(), 1..3),
+                prop::bool::weighted(0.9),
+            )
+                .prop_map(|(open, summary, children, closed)| Gen::Details {
+                    open,
+                    summary,
+                    children,
+                    closed,
+                }),
+            (
                 marker(),
                 prop::collection::vec(prop::collection::vec(inner, 1..3), 1..4),
                 any::<bool>(),
@@ -249,6 +270,17 @@ fn without_html(gen: Gen) -> Gen {
                 .collect(),
             loose,
             task,
+        },
+        Gen::Details {
+            open,
+            summary,
+            children,
+            closed,
+        } => Gen::Details {
+            open,
+            summary,
+            children: children.into_iter().map(without_html).collect(),
+            closed,
         },
         other => other,
     }
@@ -324,6 +356,26 @@ impl Gen {
                 let mut out = vec![format!("[^{label}]: {text}")];
                 if *more {
                     out.push(format!("    {text}"));
+                }
+                out
+            }
+            Gen::Details {
+                open,
+                summary,
+                children,
+                closed,
+            } => {
+                let mut out = vec![if *open { "<details open>" } else { "<details>" }.to_owned()];
+                if *summary {
+                    out.push("<summary>More *here*</summary>".to_owned());
+                }
+                for child in children {
+                    out.push(String::new());
+                    out.extend(child.lines());
+                }
+                if *closed {
+                    out.push(String::new());
+                    out.push("</details>".to_owned());
                 }
                 out
             }

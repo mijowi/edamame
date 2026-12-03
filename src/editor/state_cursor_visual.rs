@@ -7,11 +7,12 @@ use crate::editor::state::line_text_trimmed;
 use crate::editor::{EditorState, Mode};
 
 impl EditorState {
-    /// Move the cursor one line up/down.  In rendered views a table's alignment row and
-    /// hidden (zero-rendered-line) HTML-comment blocks are skipped; in `Mode::Raw` every
-    /// line is editable source, so nothing is.  Shared by the default handler and vim
-    /// `j`/`k`.  `visual` selects per-visual-row stepping (the `gj`/`gk` feel).
+    /// Move the cursor one line up/down.  In rendered views a table's alignment row, hidden
+    /// (zero-rendered-line) HTML-comment blocks and collapsed `<details>` bodies are skipped; in
+    /// `Mode::Raw` every line is editable source, so nothing is.  Shared by the default handler
+    /// and vim `j`/`k`.  `visual` selects per-visual-row stepping (the `gj`/`gk` feel).
     pub fn move_cursor_line(&mut self, down: bool, visual: bool, viewport_width: usize) {
+        let from = self.cursor.offset;
         self.step_cursor_line(down, visual, viewport_width);
 
         if self.mode == Mode::Raw {
@@ -30,6 +31,7 @@ impl EditorState {
             }
             safety -= 1;
         }
+        self.skip_collapsed_details(down, from);
     }
 
     /// One step for [`Self::move_cursor_line`].

@@ -16,14 +16,26 @@ use crate::config::Theme;
 
 use self::util::{link_fallback, link_style_for, nbsps, spaces};
 use super::ast::{inlines_to_plain, to_u32, Block, Inline, LineSpan, MetadataKind, SrcLines};
+use super::details::Fold;
 use super::highlight::{self, Token};
 use super::html_comment;
-use super::render_cache::{is_cache_worthy, BlockMap, CachedRows, RenderCache, RenderSettings};
-use super::row_origin::{ContentKind, RowOrigin, RowSink};
+use super::render_cache::{
+    is_cache_worthy, BlockMap, CachedRows, Key, RenderCache, RenderSettings,
+};
+use super::row_origin::{ColOrigin, ContentKind, RowOrigin, RowSink};
 use super::segment_break;
 use super::table_layout::{self, str_cells};
 
 const IMAGE_PREFIX: &str = "Image: ";
+
+/// A `<details>` section's disclosure marker, collapsed and expanded: one cell and a space, the
+/// width the body is indented by ([`super::details::SECTION_INDENT`]).  The mouse layer hit-tests
+/// the whole disclosure row.
+const DETAILS_COLLAPSED: &str = "▸ ";
+const DETAILS_EXPANDED: &str = "▾ ";
+/// The dim mark an expanded section's `</details>` line renders as, under its marker: the
+/// mirror of `▾`, and like the disclosure row, a click on it collapses the section.
+const DETAILS_END: &str = "▴";
 
 /// Cells the renderer puts to the left of a code body line's first character — the leading
 /// space in `format!(" {:<width$}", …)`.  Recorded as the row's `rendered_col`, which is how the
@@ -37,8 +49,10 @@ pub const CODE_PAD_COLS: usize = 1;
 /// The ordinal is what separates two blocks carrying the same URL (one image
 /// repeated in a header and a footer).  It matches the index into
 /// `ParsedDoc::image_blocks`: both count `Block::ImageBlock`s in document order,
-/// nested ones included, over the same block list.  A block holding an image is
-/// never served from the render cache, whose hit would skip the count.
+/// nested ones included, over the same block list.  The render walk keeps the
+/// count where it skips blocks: a collapsed `<details>` body counts its images
+/// without drawing them, and a block holding an image is never served from the
+/// render cache.
 pub type ImageRowOverride<'t> = &'t dyn Fn(&str, usize) -> Option<usize>;
 
 /// Converts a `Vec<Block>` AST into a `Vec<Line<'static>>` ready for ratatui.
@@ -172,16 +186,64 @@ impl<'t> Renderer<'t> {
     /// Returns `(rows, per_block_counts)` where `per_block_counts[i]` is the number of rows
     /// (lines and their origins, in lockstep) that block `i` appended to `rows`.
     pub fn render_with_counts(&self, blocks: &[Block]) -> (RowSink, Vec<usize>) {
+        self.render_with_counts_folded(blocks, &[])
+    }
+
+    /// [`Self::render_with_counts`], with `folds` placing each block among the `<details>`
+    /// sections around it (1:1 with `blocks`; a missing entry is the top level, shown): see
+    /// [`Self::render_folded`].
+    pub fn render_with_counts_folded(
+        &self,
+        blocks: &[Block],
+        folds: &[Fold],
+    ) -> (RowSink, Vec<usize>) {
         let mut rows = RowSink::default();
         let mut counts = Vec::with_capacity(blocks.len());
 
-        for block in blocks {
+        for (i, block) in blocks.iter().enumerate() {
             let before = rows.len();
-            self.render_block(block, &mut rows, "", true);
+            let fold = folds.get(i).copied().unwrap_or_default();
+            self.render_folded(block, fold, &mut rows, |sink| {
+                self.render_block(block, sink, "", true);
+            });
             counts.push(rows.len() - before);
         }
 
         (rows, counts)
+    }
+
+    /// Render top-level `block`, whose rows `render` produces, as its `fold` says: nothing while a
+    /// collapsed section hides it (its images still counted, so the ordinals after it hold), and
+    /// otherwise behind its sections' indent, at the width left beside it.  Blank rows stay
+    /// empty, so copying an indented body takes no trailing spaces.
+    fn render_folded(
+        &self,
+        block: &Block,
+        fold: Fold,
+        out: &mut RowSink,
+        render: impl FnOnce(&mut RowSink),
+    ) {
+        if fold.hidden {
+            self.image_block_seq
+                .set(self.image_block_seq.get() + count_images(block));
+            return;
+        }
+        let cells = fold.inset();
+        if cells == 0 {
+            render(out);
+            return;
+        }
+        let mut inner = RowSink::default();
+        self.inset_by(cells, || render(&mut inner));
+        let indent = spaces(cells);
+        for (line, origin) in inner.into_rows() {
+            let mut spans = Vec::with_capacity(line.spans.len() + 1);
+            if line.spans.iter().any(|s| !s.content.is_empty()) {
+                spans.push(Span::raw(indent.clone()));
+            }
+            spans.extend(line.spans);
+            out.push(Line::from(spans).style(line.style), origin.shifted(cells));
+        }
     }
 
     /// Like [`render_with_counts`](Self::render_with_counts), but memoizes
@@ -191,6 +253,7 @@ impl<'t> Renderer<'t> {
     pub fn render_with_counts_cached(
         &self,
         blocks: &[Block],
+        folds: &[Fold],
         cache: &mut RenderCache,
     ) -> (RowSink, Vec<usize>) {
         let mut prev = cache.begin_build(RenderSettings {
@@ -224,37 +287,65 @@ impl<'t> Renderer<'t> {
 
         let mut rows = RowSink::with_capacity(cache.last_row_count);
         let mut counts = Vec::with_capacity(blocks.len());
-        for block in blocks {
+        for (i, block) in blocks.iter().enumerate() {
             let before = rows.len();
+            let fold = folds.get(i).copied().unwrap_or_default();
             // ImageBlock row counts track the decode cache, which changes
             // without the AST changing, and a cache hit would skip the image
             // ordinals the walk counts — never cache a block holding one.  Cheap-to-render
             // blocks bypass the cache too: a hash + line-clone costs more than
             // re-rendering them (#35 §2, `is_cache_worthy`).
-            if !is_cache_worthy(block) || holds_image(block) {
-                self.render_block(block, &mut rows, "", true);
-            } else {
-                // One hash per block per build: each `Block` hash walks a deep value.
-                let hash = BlockMap::hash(block);
-                if let Some(hit) = cache.entries.get(hash, block) {
-                    // A block repeated earlier in this build, already moved over.
-                    rows.extend_from(&hit.lines, &hit.origins);
-                } else if let Some((key, hit)) = prev.take(hash, block) {
-                    rows.extend_from(&hit.lines, &hit.origins);
-                    cache.entries.insert_new(hash, key, hit);
-                } else {
-                    self.render_block(block, &mut rows, "", true);
-                    // Origins are block-relative, so a cached block's rows hold wherever it
-                    // moves.
-                    cache.entries.insert_new(
-                        hash,
-                        block.clone(),
-                        CachedRows {
-                            lines: rows.lines[before..].to_vec(),
-                            origins: rows.origins[before..].to_vec(),
-                        },
-                    );
+            let cacheable = is_cache_worthy(block) && !holds_image(block);
+            if fold.hidden && cacheable && !prev.is_empty() {
+                // A collapsed body renders nothing, but keeps its entry for when it expands:
+                // otherwise the build drops it, and expanding re-renders (and re-highlights)
+                // the whole body.
+                let key = Key {
+                    block,
+                    inset: fold.inset(),
+                };
+                let hash = BlockMap::hash(key);
+                if cache.entries.get(hash, key).is_none() {
+                    if let Some((owned, hit)) = prev.take(hash, key) {
+                        cache.entries.insert_new(hash, owned, key.inset, hit);
+                    }
                 }
+            }
+            if fold.hidden || !cacheable {
+                self.render_folded(block, fold, &mut rows, |sink| {
+                    self.render_block(block, sink, "", true);
+                });
+            } else {
+                // Cached as rendered behind the section indent, before the indent is prefixed.
+                let key = Key {
+                    block,
+                    inset: fold.inset(),
+                };
+                // One hash per block per build: each `Block` hash walks a deep value.
+                let hash = BlockMap::hash(key);
+                self.render_folded(block, fold, &mut rows, |sink| {
+                    if let Some(hit) = cache.entries.get(hash, key) {
+                        // A block repeated earlier in this build, already moved over.
+                        sink.extend_from(&hit.lines, &hit.origins);
+                    } else if let Some((owned, hit)) = prev.take(hash, key) {
+                        sink.extend_from(&hit.lines, &hit.origins);
+                        cache.entries.insert_new(hash, owned, key.inset, hit);
+                    } else {
+                        let start = sink.len();
+                        self.render_block(block, sink, "", true);
+                        // Origins are block-relative, so a cached block's rows hold wherever it
+                        // moves.
+                        cache.entries.insert_new(
+                            hash,
+                            block.clone(),
+                            key.inset,
+                            CachedRows {
+                                lines: sink.lines[start..].to_vec(),
+                                origins: sink.origins[start..].to_vec(),
+                            },
+                        );
+                    }
+                });
             }
             counts.push(rows.len() - before);
         }
@@ -392,6 +483,18 @@ impl<'t> Renderer<'t> {
                 hidden,
             } => {
                 self.render_footnote_definition(label, blocks, span, hidden, out);
+            }
+            Block::DetailsOpen {
+                summary,
+                collapsed,
+                span,
+                ..
+            } => self.render_details_open(summary, *collapsed, span, out),
+            Block::DetailsClose { .. } => {
+                out.push(
+                    Line::styled(DETAILS_END, self.theme.rule),
+                    RowOrigin::chrome(Some(0)),
+                );
             }
         }
         debug_assert_eq!(
@@ -1079,6 +1182,43 @@ impl<'t> Renderer<'t> {
         }
     }
 
+    // ── Details ───────────────────────────────────────────────────
+    //
+    // A `<details>` section's opening lines render as a disclosure row, `▸ Summary` collapsed or
+    // `▾ Summary` expanded, and its `</details>` line, while expanded, as a dim `▴` closing it,
+    // which collapses the section when clicked.  The body is the top-level blocks between them,
+    // which `render_folded` indents or hides.  See `docs/dev/details.md`.
+
+    fn render_details_open(
+        &self,
+        summary: &str,
+        collapsed: bool,
+        span: &LineSpan,
+        out: &mut RowSink,
+    ) {
+        let marker = if collapsed {
+            DETAILS_COLLAPSED
+        } else {
+            DETAILS_EXPANDED
+        };
+        let disclosure = Line::from(vec![
+            Span::styled(marker, self.theme.list_bullet),
+            Span::styled(
+                crate::markdown::details::summary_label(summary).to_string(),
+                self.theme.bold,
+            ),
+        ]);
+        out.push(
+            disclosure,
+            RowOrigin {
+                lines: Some(span.clone()),
+                cols: ColOrigin::Chrome,
+                hang: to_u32(str_cells(marker)),
+                image: None,
+            },
+        );
+    }
+
     // ── Inline width helpers ──────────────────────────────────────
 
     /// Terminal-cell width of a single inline as it would appear when rendered.  Used for table
@@ -1632,16 +1772,33 @@ fn line_at(src: &SrcLines, k: usize) -> u32 {
     src.first.saturating_add(to_u32(k))
 }
 
+/// Call `f` on every `Block::ImageBlock` in `block`, at any depth, in document order.  The one
+/// walk behind [`holds_image`], [`count_images`] and `ParsedDoc`'s image collection, so the image
+/// ordinals they count agree on which containers hold images.
+pub(crate) fn for_each_image<'a>(block: &'a Block, f: &mut impl FnMut(&'a Block)) {
+    match block {
+        Block::ImageBlock { .. } => f(block),
+        Block::BlockQuote { blocks, .. } | Block::FootnoteDefinition { blocks, .. } => {
+            blocks.iter().for_each(|b| for_each_image(b, f));
+        }
+        Block::List { items, .. } => items
+            .iter()
+            .flat_map(|i| &i.blocks)
+            .for_each(|b| for_each_image(b, f)),
+        _ => {}
+    }
+}
+
 /// Whether `block` is or holds a `Block::ImageBlock`, at any depth.
 pub(crate) fn holds_image(block: &Block) -> bool {
-    match block {
-        Block::ImageBlock { .. } => true,
-        Block::BlockQuote { blocks, .. } | Block::FootnoteDefinition { blocks, .. } => {
-            blocks.iter().any(holds_image)
-        }
-        Block::List { items, .. } => items.iter().flat_map(|i| &i.blocks).any(holds_image),
-        _ => false,
-    }
+    count_images(block) > 0
+}
+
+/// The `Block::ImageBlock`s in `block`, at any depth.
+fn count_images(block: &Block) -> usize {
+    let mut n = 0;
+    for_each_image(block, &mut |_| n += 1);
+    n
 }
 
 /// A verbatim row showing `src`'s `k`th line behind `prefix_cells` of prefix; chrome when the
@@ -1895,8 +2052,8 @@ mod tests {
         let (plain_lines, plain_counts) = r.render_with_counts(&blocks);
 
         let mut cache = RenderCache::default();
-        let cold = r.render_with_counts_cached(&blocks, &mut cache);
-        let warm = r.render_with_counts_cached(&blocks, &mut cache);
+        let cold = r.render_with_counts_cached(&blocks, &[], &mut cache);
+        let warm = r.render_with_counts_cached(&blocks, &[], &mut cache);
         assert_eq!(cold.0, plain_lines);
         assert_eq!(cold.1, plain_counts);
         assert_eq!(warm.0, plain_lines);
@@ -1912,11 +2069,11 @@ mod tests {
         // now (paragraphs bypass it), so eviction/dedup is only observable on them.
         let first = parse("```\nalpha\n```\n\n```\nbeta\n```\n\n```\nalpha\n```\n");
         assert_eq!(first.len(), 3, "two duplicates plus one distinct block");
-        r.render_with_counts_cached(&first, &mut cache);
+        r.render_with_counts_cached(&first, &[], &mut cache);
         assert_eq!(cache.entries.len(), 2, "duplicates share one entry");
 
         let second = parse("```\nbeta\n```\n\n```\ngamma\n```\n");
-        r.render_with_counts_cached(&second, &mut cache);
+        r.render_with_counts_cached(&second, &[], &mut cache);
         assert_eq!(cache.entries.len(), 2);
         assert!(!cache
             .entries
@@ -1935,12 +2092,15 @@ mod tests {
 
         let narrow = renderer().with_viewport_width(40);
         let narrow_lines = narrow
-            .render_with_counts_cached(&blocks, &mut cache)
+            .render_with_counts_cached(&blocks, &[], &mut cache)
             .0
             .lines;
 
         let wide = renderer().with_viewport_width(120);
-        let wide_lines = wide.render_with_counts_cached(&blocks, &mut cache).0.lines;
+        let wide_lines = wide
+            .render_with_counts_cached(&blocks, &[], &mut cache)
+            .0
+            .lines;
 
         assert_ne!(
             narrow_lines, wide_lines,
@@ -1959,16 +2119,25 @@ mod tests {
         let mut cache = RenderCache::default();
 
         let off = renderer().with_syntax_highlighting(false);
-        let off_lines = off.render_with_counts_cached(&blocks, &mut cache).0.lines;
+        let off_lines = off
+            .render_with_counts_cached(&blocks, &[], &mut cache)
+            .0
+            .lines;
 
         let on = renderer().with_syntax_highlighting(true);
-        let on_lines = on.render_with_counts_cached(&blocks, &mut cache).0.lines;
+        let on_lines = on
+            .render_with_counts_cached(&blocks, &[], &mut cache)
+            .0
+            .lines;
 
         assert_ne!(off_lines, on_lines, "the toggle must re-render the block");
         assert_eq!(on_lines, on.render(&blocks));
 
         // ...and back again, so the invalidation is not one-way.
-        let off_again = off.render_with_counts_cached(&blocks, &mut cache).0.lines;
+        let off_again = off
+            .render_with_counts_cached(&blocks, &[], &mut cache)
+            .0
+            .lines;
         assert_eq!(off_again, off_lines);
     }
 
@@ -1981,17 +2150,42 @@ mod tests {
             src: Default::default(),
         }];
         let mut cache = RenderCache::default();
-        renderer().render_with_counts_cached(&blocks, &mut cache);
+        renderer().render_with_counts_cached(&blocks, &[], &mut cache);
         assert!(cache.entries.is_empty());
     }
 
     /// Cheap-to-render blocks bypass the cache (#35 §2): a hash + line-clone
     /// costs more than re-rendering them, so nothing lands in the map.
+    /// Collapsing a section must not evict its body's entries: expanding it again would then
+    /// re-render (and re-highlight) the whole body.
+    #[test]
+    fn a_collapsed_body_keeps_its_cache_entries() {
+        use crate::markdown::Fold;
+        let blocks = parse("```\nalpha\n```\n");
+        let r = renderer();
+        let mut cache = RenderCache::default();
+        let shown = [Fold {
+            depth: 1,
+            hidden: false,
+        }];
+        let hidden = [Fold {
+            depth: 1,
+            hidden: true,
+        }];
+        let expanded = r.render_with_counts_cached(&blocks, &shown, &mut cache);
+        assert_eq!(cache.entries.len(), 1);
+        let collapsed = r.render_with_counts_cached(&blocks, &hidden, &mut cache);
+        assert_eq!(collapsed.1, [0], "a hidden block renders no rows");
+        assert_eq!(cache.entries.len(), 1, "the entry survived the collapse");
+        let again = r.render_with_counts_cached(&blocks, &shown, &mut cache);
+        assert_eq!(again.0, expanded.0);
+    }
+
     #[test]
     fn cheap_blocks_bypass_cache() {
         let blocks = parse("# Heading\n\nplain **prose** here.\n\n- a\n- b\n\n---\n");
         let mut cache = RenderCache::default();
-        renderer().render_with_counts_cached(&blocks, &mut cache);
+        renderer().render_with_counts_cached(&blocks, &[], &mut cache);
         assert!(
             cache.entries.is_empty(),
             "no Table or CodeBlock present, so nothing is cache-worthy: {:?}",
@@ -3208,17 +3402,16 @@ mod tests {
         theme.code_block_text.patch(theme.syntax_comment)
     }
 
-    /// #107: with no blank line after `</details>`, CommonMark makes the comment part of the
-    /// same HTML block, so it is dimmed in place rather than shown as plain HTML.
+    /// A comment sharing an HTML block with other HTML (no blank line between them) is dimmed in
+    /// place rather than shown as plain HTML.
     #[test]
     fn comment_inside_an_html_block_is_dimmed_on_its_own_row() {
-        let lines =
-            render("<details>\n<summary>t</summary>\n\nbody\n\n</details>\n<!-- /formats -->\n");
+        let lines = render("<div>\n<!-- note -->\n</div>\n");
         let row = lines
             .iter()
             .find(|l| line_text(l).contains("<!--"))
             .expect("the comment keeps its row");
-        assert_eq!(line_text(row), "<!-- /formats -->");
+        assert_eq!(line_text(row), "<!-- note -->");
         assert!(
             char_styles(row)
                 .iter()
@@ -3227,11 +3420,27 @@ mod tests {
         );
         let closing = lines
             .iter()
-            .find(|l| line_text(l) == "</details>")
+            .find(|l| line_text(l) == "</div>")
             .expect("closing tag");
         assert!(char_styles(closing)
             .iter()
             .all(|&(_, st)| st == Theme::default().code_block_text));
+    }
+
+    /// #107: with no blank line after `</details>`, CommonMark makes the comment part of the
+    /// closer's HTML block.  The section takes the closer's line alone, and the comment, a block
+    /// of its own again, renders nothing like any other.
+    #[test]
+    fn comment_under_a_details_closer_renders_nothing() {
+        let theme = Box::leak(Box::new(Theme::default()));
+        let doc = crate::document::ParsedDoc::build(
+            "<details open>\n<summary>t</summary>\n\nbody\n\n</details>\n<!-- /formats -->\n",
+            theme,
+            true,
+            24,
+        );
+        let texts: Vec<String> = doc.lines.iter().map(line_text).collect();
+        assert_eq!(texts, ["▾ t", "", "  body", "", "▴", ""]);
     }
 
     #[test]

@@ -261,6 +261,14 @@ impl Indent {
         origin.map_or(Indent::NONE, |o| Indent::hanging(o.hang as usize))
     }
 
+    /// This indent with `lead` blank cells before the first row's text.
+    pub const fn with_lead(self, lead: usize) -> Self {
+        Indent {
+            lead,
+            hang: self.hang,
+        }
+    }
+
     /// The indent the wrap applies at `width`: each part clamped by [`effective_indent`], so a
     /// row always has room for text.
     pub fn at(self, width: usize) -> Self {

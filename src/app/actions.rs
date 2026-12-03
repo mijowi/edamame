@@ -181,7 +181,9 @@ pub(super) fn action_caps(action: &Action) -> ActionCaps {
         | SearchReplaceAll | FollowLinkUnderCursor | NavigateBack | NavigateForward
         | GoToSection | OpenDoc(_) | Open | Save | SaveAs | ExportHtml
         | OpenInExternalEditor
-        // Neither reads nor writes the document: mode transitions and persisted-setting flips.
+        // Neither reads nor writes the document: mode transitions, persisted-setting flips, and
+        // the session's `<details>` folds (view state, so allowed on a read-only page).
+        | ToggleDetails | ToggleAllDetails
         | EnterEditMode | ExitToPreview | ToggleRawMode | ToggleTableButtons | ToggleBigH1
         | ToggleLineNumbers | ToggleBlinkCursor | ToggleAutosave | ToggleVisualLineNav
         | ToggleVimMode | ToggleLimitWidth | ToggleDiffOnChange
@@ -340,9 +342,13 @@ impl App {
     /// Resolve an [`Action`] whose meaning depends on the cursor position, so every downstream
     /// gate judges what will actually run.
     ///
-    /// One case today: `Alt+Left` / `Alt+Right` bind to `TableMoveColumnLeft` /
-    /// `TableMoveColumnRight`, which mean "reorder a column" inside a table and "navigate back /
-    /// forward" outside one.
+    /// Two cases today:
+    ///
+    /// - `Alt+Left` / `Alt+Right` bind to `TableMoveColumnLeft` / `TableMoveColumnRight`, which
+    ///   mean "reorder a column" inside a table and "navigate back / forward" outside one.
+    /// - `ToggleCheckbox` (`Ctrl+Space`) inside a `<details>` section, but not on a task item, is
+    ///   `ToggleDetails`, so it opens and closes sections on a read-only page, where a checkbox
+    ///   toggle is refused.
     ///
     /// Deliberately ahead of the gates: a gate judging the pre-redirect action would deny a
     /// navigation because of what a *different* action would have done.
@@ -351,6 +357,12 @@ impl App {
             Action::TableMoveColumnLeft if !cursor_in_table(&self.editor) => Action::NavigateBack,
             Action::TableMoveColumnRight if !cursor_in_table(&self.editor) => {
                 Action::NavigateForward
+            }
+            Action::ToggleCheckbox
+                if self.editor.details_at_cursor().is_some()
+                    && !crate::editor::edit_ops::cursor_on_task_item(&self.editor) =>
+            {
+                Action::ToggleDetails
             }
             other => other,
         }
@@ -2445,5 +2457,39 @@ mod tests {
                 assert!(allowed, "{action} navigates and must stay available");
             }
         }
+    }
+
+    // ── Context-dependent actions ──────────────────────────────────
+
+    /// `Ctrl-Space` anywhere in a `<details>` section toggles it, its `</details>` line included,
+    /// except on a task item, whose checkbox it still toggles.
+    #[test]
+    fn the_checkbox_chord_toggles_a_section_except_on_a_task_item() {
+        let src = "<details open>\n<summary>S</summary>\n\nbody\n\n- [ ] task\n\n</details>\n";
+        let at_line = |line: usize| {
+            src.split_inclusive('\n')
+                .take(line)
+                .map(str::len)
+                .sum::<usize>()
+        };
+        for line in [1, 3, 7] {
+            let app = app_with_buffer(src, at_line(line));
+            assert_eq!(
+                app.normalize_context_action(Action::ToggleCheckbox),
+                Action::ToggleDetails,
+                "line {line}"
+            );
+        }
+        let app = app_with_buffer(src, at_line(5));
+        assert_eq!(
+            app.normalize_context_action(Action::ToggleCheckbox),
+            Action::ToggleCheckbox
+        );
+        let app = app_with_buffer(&format!("before\n\n{src}"), 0);
+        assert_eq!(
+            app.normalize_context_action(Action::ToggleCheckbox),
+            Action::ToggleCheckbox,
+            "outside every section"
+        );
     }
 }

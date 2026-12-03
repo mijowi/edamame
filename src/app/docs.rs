@@ -52,7 +52,7 @@ impl App {
         self.load_doc_into_editor(id);
         self.editor.set_viewport_width(doc_width);
         if let Some(frag) = fragment {
-            match self.heading_line_for_fragment(&frag) {
+            match self.reveal_heading_for_fragment(&frag) {
                 Some(line) => self.scroll_to_rendered_line(line, doc_height, doc_width),
                 None => self.flash(
                     format!("Section '{frag}' not found"),

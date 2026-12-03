@@ -131,27 +131,26 @@ fn build_block_to_rendered_range(
     if n == 0 {
         return ranges;
     }
+    // One sweep each way, not a search per block: a collapsed `<details>` section can hide
+    // thousands of blocks in a row, and a search from each of them is quadratic in the run.
+    let mut next_start: Option<usize> = None;
+    let mut fallback: Vec<Option<Range<usize>>> = vec![None; block_count];
+    for i in (0..block_count).rev() {
+        if seen[i] {
+            next_start = Some(ranges[i].start);
+        } else if let Some(start) = next_start {
+            fallback[i] = Some(start..(start + 1).min(n));
+        }
+    }
+    let mut prev_end: Option<usize> = None;
     for i in 0..block_count {
-        if !seen[i] {
-            let mut fallback: Option<Range<usize>> = None;
-            for next in (i + 1)..block_count {
-                if seen[next] {
-                    let start = ranges[next].start;
-                    fallback = Some(start..(start + 1).min(n));
-                    break;
-                }
-            }
-            if fallback.is_none() {
-                for prev in (0..i).rev() {
-                    if seen[prev] {
-                        let end = ranges[prev].end;
-                        let start = end.saturating_sub(1);
-                        fallback = Some(start..end);
-                        break;
-                    }
-                }
-            }
-            ranges[i] = fallback.unwrap_or(0..1.min(n));
+        if seen[i] {
+            prev_end = Some(ranges[i].end);
+        } else {
+            ranges[i] = fallback[i]
+                .take()
+                .or_else(|| prev_end.map(|end| end.saturating_sub(1)..end))
+                .unwrap_or(0..1.min(n));
         }
     }
     ranges

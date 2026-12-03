@@ -103,6 +103,12 @@
 # ── List ──────────────────────────────────────────────────────────────────────
 # ToggleCheckbox         = "ctrl+space"
 
+# ── Collapsible sections ──────────────────────────────────────────────────────
+# ToggleCheckbox's key expands or collapses the <details> section around the
+# cursor, except on a task item. ToggleDetails (just that) and ToggleAllDetails
+# (every section; also in the command palette) have no default key. For example:
+#   ToggleAllDetails = "alt+z"
+
 # ── Links ─────────────────────────────────────────────────────────────────────
 # FollowLinkUnderCursor  = "ctrl+enter"
 #
