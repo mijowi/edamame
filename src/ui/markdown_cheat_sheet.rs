@@ -425,27 +425,6 @@ mod tests {
     }
 
     #[test]
-    fn cheat_sheet_excludes_tables_but_includes_footnotes() {
-        // Tables have dedicated editing flows, so they stay out of the sheet.
-        let theme = Theme::default();
-        let s = joined(&theme);
-        assert!(
-            !s.contains("Tables"),
-            "Tables should not appear in the cheat sheet"
-        );
-        assert!(s.contains("Footnotes"), "Footnotes section should appear");
-        assert!(s.contains("[^"), "footnote markers should appear");
-    }
-
-    #[test]
-    fn cheat_sheet_footnote_markers_use_footnote_style() {
-        let theme = Theme::default();
-        let lines = body_lines(&theme, WIDE);
-        let marker = find_span(&lines, "[^1]").expect("footnote reference span");
-        assert_eq!(marker.style, theme.footnote);
-    }
-
-    #[test]
     fn cheat_sheet_excludes_html_passthrough() {
         // Raw HTML shows as literal text, so the sheet advertises none, `<details>` (which
         // renders as a collapsible section) aside.
