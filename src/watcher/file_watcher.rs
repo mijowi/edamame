@@ -337,12 +337,21 @@ mod tests {
 
         std::fs::write(&path, "updated").expect("rewrite");
 
-        let change = expect_change(
+        // Assert the *last* change, not the first: an earlier one may be stale.  FSEvents can
+        // report the seed write after the watch is installed, and on a loaded runner its
+        // debounce can fire before the rewrite starts ("initial") or between the rewrite's
+        // truncate and write ("").  Once the rewrite settles the file is quiescent, so the
+        // final read always sees it — the drain `rapid_writes_coalesce_into_a_single_change`
+        // uses too.
+        let mut last = expect_change(
             rx.recv_timeout(Duration::from_millis(1500))
                 .expect("expected a debounced change"),
         );
-        assert_eq!(change.path, path);
-        assert_eq!(change.contents, "updated");
+        while let Ok(ev) = rx.recv_timeout(Duration::from_millis(400)) {
+            last = expect_change(ev);
+        }
+        assert_eq!(last.path, path);
+        assert_eq!(last.contents, "updated", "final contents must win");
     }
 
     #[test]

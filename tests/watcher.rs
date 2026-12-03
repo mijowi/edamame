@@ -90,10 +90,15 @@ fn debouncer_burst_extends_deadline() {
 #[test]
 #[ignore = "requires live filesystem notifications (inotify/FSEvents)"]
 fn notify_watcher_emits_debounced_change_on_external_write() {
-    // End-to-end: create a temp file, watch it, mutate it, expect a
-    // single change carrying the latest bytes.  Exact event count
-    // is OS-dependent — the assertion is "at least one event with
-    // the final contents."
+    // End-to-end: create a temp file, watch it, mutate it, expect
+    // the last change delivered to carry the latest bytes.  Exact
+    // event count is OS-dependent, and an earlier change may be
+    // stale: FSEvents can report the seed write after the watch is
+    // installed, and on a loaded runner that change's debounce can
+    // fire before the rewrite starts (reading "initial") or between
+    // its truncate and write (reading "").  Draining to the last
+    // change sidesteps both: once the rewrite settles the file is
+    // quiescent, so the final read always sees it.
     let dir = tempfile::tempdir().expect("tempdir");
     let path = dir.path().join("file.md");
     std::fs::write(&path, "initial").expect("seed");
@@ -113,12 +118,17 @@ fn notify_watcher_emits_debounced_change_on_external_write() {
     write!(f, "updated").expect("write");
     drop(f);
 
-    let change = expect_change(
+    // Wide window for the first change, then keep collecting until
+    // the stream stays quiet past one debounce window.
+    let mut last = expect_change(
         rx.recv_timeout(Duration::from_millis(1500))
             .expect("expected a debounced change"),
     );
-    assert_eq!(change.path, path);
-    assert_eq!(change.contents, "updated");
+    while let Ok(ev) = rx.recv_timeout(Duration::from_millis(400)) {
+        last = expect_change(ev);
+    }
+    assert_eq!(last.path, path);
+    assert_eq!(last.contents, "updated", "final contents must win");
 }
 
 #[test]
