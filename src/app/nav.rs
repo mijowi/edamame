@@ -152,6 +152,12 @@ impl App {
             LinkTarget::Url(url) => {
                 self.spawn_open_worker(url);
             }
+            LinkTarget::OtherHost(url) => {
+                self.notify(
+                    format!("Not opened: {url} is a network or device path"),
+                    ModalKind::Error,
+                );
+            }
             LinkTarget::Anchor(slug) => {
                 self.scroll_to_heading(&slug, doc_height, doc_width);
             }
@@ -1062,6 +1068,17 @@ mod tests {
             .top_mut()
             .and_then(|m| m.as_any().downcast_ref::<modal::NoticeModal>())
             .map(|n| n.text().to_owned())
+    }
+
+    /// Not even to the OS opener, which on Windows would connect to the server.
+    #[test]
+    fn a_link_to_another_computer_is_refused_with_a_notice() {
+        let mut app = app_with_buffer("Link here.\n", 0);
+        app.follow_link(LinkTarget::parse("//server/share/a.md", None), H, W);
+        assert_eq!(
+            top_notice(&mut app).as_deref(),
+            Some("Not opened: //server/share/a.md is a network or device path")
+        );
     }
 
     /// An extensionless link to a Markdown file went to the OS opener, whose

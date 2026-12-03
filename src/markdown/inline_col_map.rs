@@ -5,7 +5,7 @@ use pulldown_cmark::{BrokenLink, CowStr, Event, Options, Parser, Tag, TagEnd};
 use super::html_comment;
 use super::label::normalize_label;
 use super::parser::TextRun;
-use super::renderer::util::link_fallback;
+use super::renderer::util::link_fallback_chars;
 use super::segment_break;
 
 /// The labels a document defines, so a map built over one line of it resolves `[text][label]`
@@ -398,8 +398,10 @@ impl CharMapWalk {
 
     /// The end of the link read from `raw_line[range]`, the walk at `mark` when it started.  A
     /// link whose text rendered blank shows its URL fallback instead, as the renderer does
-    /// (`renderer::util::link_fallback`): its chars map onto the destination's, where it shows
-    /// past the `](`, else all onto the link's first char (an escaped or reference destination).
+    /// (`renderer::util::link_fallback`): its chars map onto the destination's where it shows past
+    /// the `](` — through the decoding, so `my%20notes.md`'s space lands on its `%` — else, where
+    /// the destination was written escaped, onto the fallback's literal text if that shows, else
+    /// all onto the link's first char (a reference destination).
     /// The breaks in its text render nothing, but each still ends its line, so each stays as an
     /// entry with no char, before the fallback: the renderer shows the fallback on the link's last
     /// line, where its destination is, when its lines are rows of their own
@@ -422,16 +424,23 @@ impl CharMapWalk {
         self.map
             .extend(self.breaks.drain(breaks_len..).map(|raw| (raw, None)));
         self.soft.truncate(soft_len);
-        let fallback = link_fallback(url);
+        let fallback = link_fallback_chars(url);
         let raw = raw_line.get(range.clone()).unwrap_or("");
         let dest = raw.find("](").map(|open| open + 2);
-        match dest.and_then(|d| raw[d..].find(fallback.as_str()).map(|at| d + at)) {
+        if let Some(at) = dest.and_then(|d| raw[d..].find(url).map(|at| range.start + d + at)) {
+            for (c, from) in fallback {
+                self.map.push((self.lookup(at + from), Some(c)));
+            }
+            return;
+        }
+        let text: String = fallback.iter().map(|&(c, _)| c).collect();
+        match dest.and_then(|d| raw[d..].find(text.as_str()).map(|at| d + at)) {
             Some(at) => {
-                self.push_chars(&fallback, range.start + at);
+                self.push_chars(&text, range.start + at);
             }
             None => {
                 let first = self.lookup(range.start);
-                self.map.extend(fallback.chars().map(|c| (first, Some(c))));
+                self.map.extend(text.chars().map(|c| (first, Some(c))));
             }
         }
     }
@@ -946,6 +955,13 @@ mod tests {
             map.rendered_to_raw(0),
             10,
             "`p` of the destination's file name"
+        );
+        let map = InlineColMap::build("[](my%20notes.md#%E6%97%A5)");
+        assert_eq!(map.rendered_len(), 13, "my notes.md#日");
+        assert_eq!(
+            (0..13).map(|k| map.rendered_to_raw(k)).collect::<Vec<_>>(),
+            [3, 4, 5, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17],
+            "the space onto its `%`, `日` onto its first escape"
         );
         let map = InlineColMap::build("[](a\\_b)");
         assert_eq!(

@@ -22,6 +22,12 @@ Contributors: see [docs/dev/releasing.md](docs/dev/releasing.md) for how these n
 - A document nesting quotes or lists thousands of levels deep no longer crashes edamame. Nesting past 64 levels stops indenting further.
 - Math: automatic equation numbers of two or more digits now show every digit, `(10)` instead of `(1)`.
 - An external change to the open file is no longer missed when the operating system drops file-change events under heavy filesystem activity.
+- edamame now follows percent-encoded file paths for links and images, such as `[notes](my%20notes.md)` or `file:///home/u/my%20file.pdf`, as GitHub does. A literal `%` or `?` in a file name must now be written `%25` or `%3F`.
+- A pasted image whose file name contains `&`, ends in a space, or has a `\` before punctuation is now linked to the right file.
+
+### Security
+
+- edamame no longer opens a link or loads an image naming a file on another computer, such as `//server/share/notes.md`. On Windows, doing so offered that server your sign-in credentials.
 
 ## [0.1.8] - 2026-11-19
 

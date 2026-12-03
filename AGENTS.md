@@ -234,6 +234,8 @@ src/
 
   image/            # loader.rs (decode worker, ureq fetch), cache.rs (URL →
                     #   DynamicImage + failure memoisation), render.rs (Picker),
+                    #   local_path.rs (classify: the one reading of a link / image
+                    #   destination as a local path — decoded, other hosts refused),
                     #   paste.rs (clipboard bitmap → PNG at a relative path:
                     #   encode_png / default_destination / resolve_destination / write)
 
@@ -255,8 +257,8 @@ src/
                     #   DetailsState (the session's open / closed choices)
     html_comment.rs # HTML comments by the HTML standard's rules: comments (ranges, for the
                     #   renderer's dimming) and is_comment_only (what the parser hides)
-    destination.rs  # link destinations: local_image_urls (the document's own images),
-                    #   escape_destination (angle-bracket form for spaces / parens)
+    destination.rs  # link destinations: local_image_paths (the files the document's
+                    #   images name), escape_destination (angle-bracket form for spaces / parens)
     footnote_numbers.rs # FootnoteNumbers: GitHub's footnote numbering, for heading slugs
     inline_col_map.rs  # raw ↔ rendered column map of inline Markdown (build_inline for a
                     #   slice past a line's content column, resolving the document's

@@ -17,6 +17,7 @@ use base64::Engine;
 use percent_encoding::percent_decode_str;
 
 use super::has_data_scheme;
+use crate::image::local_path::{classify, Reference};
 use crate::image::{fetch_remote, normalize_svg};
 
 /// Largest local file an export reads to embed, matching the image loader's own cap: without it
@@ -155,48 +156,14 @@ pub(super) fn local_image(
     Some(LocalImage { canonical, inside })
 }
 
-/// The filesystem path `src` names: a relative or absolute path, or a `file:` URL.  The query and
-/// fragment are dropped and the rest percent-decoded, as a browser resolving it would.  `None`
-/// for any other scheme, and for a reference naming another host: a `file:` URL with a host
-/// other than `localhost`, or a network-path `//host/x` / `\\host\x`, which on Windows is a UNC
-/// path that `canonicalize` would open an SMB connection to.
+/// The filesystem path `src` names, read as [`classify`] reads it — as a browser
+/// would, and as the app itself loads it.  `None` for no path, any other scheme, and a
+/// reference naming another host, which `canonicalize` would open an SMB connection to.
 fn local_path(src: &str) -> Option<PathBuf> {
-    let src = src.trim();
-    let path = match src.get(..7) {
-        Some(prefix) if prefix.eq_ignore_ascii_case("file://") => {
-            let rest = &src[7..];
-            let rest = rest.strip_prefix("localhost").unwrap_or(rest);
-            match rest.as_bytes() {
-                // On Windows `file:///C:/x` names `C:/x`, not `/C:/x`.
-                [b'/', drive, b':', ..] if cfg!(windows) && drive.is_ascii_alphabetic() => {
-                    &rest[1..]
-                }
-                [b'/', ..] => rest,
-                // `file://host/x`: `host` is a server, not a folder.
-                _ => return None,
-            }
-        }
-        _ => {
-            let scheme_end = src.find([':', '/', '?', '#']);
-            // A single letter before `:` is a Windows drive (`C:/x`), not a scheme.
-            if scheme_end.is_some_and(|i| i > 1 && src.as_bytes()[i] == b':') {
-                return None;
-            }
-            src
-        }
-    };
-    let path = path.split(['?', '#']).next().unwrap_or_default();
-    let decoded = percent_decode_str(path).decode_utf8().ok()?;
-    // Checked after decoding, so `%2F%2Fhost` can't become a UNC path either.
-    let slashes = ['/', '\\'];
-    if decoded.is_empty()
-        || decoded
-            .strip_prefix(slashes)
-            .is_some_and(|rest| rest.starts_with(slashes))
-    {
-        return None;
+    match classify(src) {
+        Reference::Local { path, .. } => Some(path),
+        _ => None,
     }
-    Some(PathBuf::from(decoded.as_ref()))
 }
 
 /// `path`'s bytes as a `data:` URI, typed by content ([`bytes_data_uri`]); `None` if unreadable,
@@ -291,42 +258,19 @@ fn is_http_url(src: &str) -> bool {
 mod tests {
     use super::*;
 
+    /// The reading itself is `image::local_path`'s, tested there; this pins what the export
+    /// refuses on top of it.
     #[test]
-    fn local_path_reads_paths_and_file_urls_as_a_browser_does() {
+    fn local_path_reads_only_a_nonempty_path_on_this_machine() {
         let p = |s: &str| local_path(s).map(|p| p.to_string_lossy().into_owned());
-        assert_eq!(p("img/a%20b.png").as_deref(), Some("img/a b.png"));
-        assert_eq!(p("../x.png?v=2#top").as_deref(), Some("../x.png"));
-        assert_eq!(p("/abs/x.png").as_deref(), Some("/abs/x.png"));
-        assert_eq!(p("file:///abs/x.png").as_deref(), Some("/abs/x.png"));
-        assert_eq!(
-            p("FILE://localhost/abs/x.png").as_deref(),
-            Some("/abs/x.png")
-        );
-        let drive_url = if cfg!(windows) {
-            "C:/x.png"
-        } else {
-            "/C:/x.png"
-        };
-        assert_eq!(p("file:///C:/x.png").as_deref(), Some(drive_url));
-        assert_eq!(p("C:/x.png").as_deref(), Some("C:/x.png"));
-        assert_eq!(p("https://example.com/x.png"), None);
-        assert_eq!(p("ftp://example.com/x.png"), None);
-        assert_eq!(p("#frag"), None);
-    }
-
-    /// A reference to another host is never read as a local path: on Windows `//host/x` and
-    /// `\\host\x` are UNC paths, which `canonicalize` would open an SMB connection to.
-    #[test]
-    fn local_path_refuses_references_to_another_host() {
+        assert_eq!(p("img/a%20b.png?v=2").as_deref(), Some("img/a b.png"));
         for src in [
-            "//host/share/x.png",
-            r"\\host\share\x.png",
-            r"/\host/x.png",
+            "#frag",
+            "?v=2",
+            "https://example.com/x.png",
             "%2F%2Fhost/x.png",
-            "file://host/share/x.png",
-            "file:////host/share/x.png",
         ] {
-            assert_eq!(local_path(src), None, "{src}");
+            assert_eq!(p(src), None, "{src}");
         }
     }
 

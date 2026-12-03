@@ -121,8 +121,8 @@ impl App {
         let Some(doc_dir) = self.doc_dir() else {
             return;
         };
-        let urls = crate::markdown::local_image_urls(&self.editor.parsed.blocks);
-        let dir = paste::infer_dir(&urls);
+        let paths = crate::markdown::local_image_paths(&self.editor.parsed.blocks);
+        let dir = paste::infer_dir(&paths);
         let proposed = paste::default_destination(&dir, &doc_dir);
         self.modal_stack
             .push(Box::new(super::modal::PasteImageModal::new(

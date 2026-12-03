@@ -202,6 +202,8 @@ What happens depends on the target:
 | `#heading` | Jumps within the document |
 | `[^note]` | Jumps to the footnote |
 
+A file path is read the way GitHub and your browser read it: percent-escapes are decoded, so `[report](my%20report.pdf)` opens `my report.pdf`, and a `?query` is ignored. A file name containing a literal `%`, `#` or `?` must be written `%25`, `%23` or `%3F`. Images are read the same way. A link or image naming a file on another computer, such as `//server/share/notes.md`, is never opened ([why](security.md#files-on-other-computers-are-never-opened)).
+
 A heading is named by its GitHub-style slug: lowercase, punctuation and symbols dropped, each space turned into a hyphen — `## When the file changes` is `#when-the-file-changes`. When two headings share a slug, the later ones get `-1`, `-2`, … appended, as on GitHub. A bare `#` goes to the top of the document. That is the same fragment GitHub and your browser resolve, so a link that works here works everywhere else too. If nothing in the target document matches, the file still opens and the hint line tells you the section wasn't found.
 
 `Alt-←` / `Alt-→` move back and forward through everywhere you've been — across files and within a document. Leaving a modified file prompts first.

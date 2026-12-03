@@ -2,12 +2,13 @@
 //! Free functions only — none of these depend on `Renderer`.
 
 use std::borrow::Cow;
-use std::path::Path;
 
+use percent_encoding::percent_decode_str;
 use ratatui::style::Style;
 use ratatui::text::Span;
 
 use crate::config::Theme;
+use crate::image::local_path::{classify, Reference};
 use crate::markdown::table_layout::{self, char_cells};
 
 /// Padding runs up to this many cells borrow from a static string instead of allocating.  Past
@@ -123,39 +124,99 @@ pub(super) fn truncate_to_width(text: &str, width: usize) -> String {
     out
 }
 
-/// Display text for a link/image with empty bracket content: the full URL for
-/// web-style targets (a scheme or a `#` fragment), else the file name.
+/// Display text for a link/image with empty bracket content: the file name for a local path,
+/// with its `#fragment` kept, both percent-decoded (`my%20notes.md#intro` → `my notes.md#intro`),
+/// else the destination as written.  The path is read by [`classify`], as following the link
+/// would read it.
 pub(crate) fn link_fallback(url: &str) -> String {
-    if has_url_scheme(url) || url.starts_with('#') {
-        return url.to_string();
-    }
-    Path::new(url)
-        .file_name()
-        .and_then(|s| s.to_str())
-        .map(str::to_string)
-        .unwrap_or_else(|| url.to_string())
+    link_fallback_chars(url)
+        .into_iter()
+        .map(|(c, _)| c)
+        .collect()
 }
 
-/// Link style by URL kind: `#anchor` → `link_heading`, a URL with a scheme → `link_text`,
-/// anything else (a local path) → `link_file`.
-pub(super) fn link_style_for(url: &str, theme: &Theme) -> Style {
-    if url.starts_with('#') {
-        theme.link_heading
-    } else if has_url_scheme(url) {
-        theme.link_text
-    } else {
-        theme.link_file
-    }
-}
-
-fn has_url_scheme(url: &str) -> bool {
-    let Some((scheme, _)) = url.split_once(':') else {
-        return false;
+/// [`link_fallback`]'s chars, each with the byte offset in `url` of the source it shows; a
+/// decoded char sits on its first `%XX` escape.  How a fallback maps back onto its destination.
+pub(crate) fn link_fallback_chars(url: &str) -> Vec<(char, usize)> {
+    let as_written = |s: &str, base: usize| -> Vec<(char, usize)> {
+        s.char_indices().map(|(at, c)| (c, base + at)).collect()
     };
-    !scheme.is_empty()
-        && scheme
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
+    let Reference::Local { path, fragment } = classify(url) else {
+        return as_written(url, 0);
+    };
+    let Some(name) = path.file_name() else {
+        return as_written(url, 0);
+    };
+    let name = name.to_string_lossy();
+    // Any `file:` prefix included: the name is the path's last component either way.
+    let raw_path = &url[..url.find(['?', '#']).unwrap_or(url.len())];
+    // `classify` leaves a path whose escapes aren't UTF-8 undecoded.
+    let path_chars = if percent_decode_str(raw_path).decode_utf8().is_ok() {
+        decode_with_offsets(raw_path, 0)
+    } else {
+        as_written(raw_path, 0)
+    };
+    let decoded: String = path_chars.iter().map(|&(c, _)| c).collect();
+    let Some(at) = decoded.rfind(name.as_ref()) else {
+        return as_written(url, 0);
+    };
+    let skip = decoded[..at].chars().count();
+    let mut out = path_chars[skip..skip + name.chars().count()].to_vec();
+    if let (Some(fragment), Some(hash)) = (fragment, url.find('#')) {
+        out.push(('#', hash));
+        out.extend(decode_with_offsets(fragment, hash + 1));
+    }
+    out
+}
+
+/// `raw` percent-decoded, lossily as `decode_utf8_lossy` does, each char with the byte offset
+/// (plus `base`) in `raw` of the source it came from.
+fn decode_with_offsets(raw: &str, base: usize) -> Vec<(char, usize)> {
+    let src = raw.as_bytes();
+    let hex = |i: usize| src.get(i).and_then(|&b| char::from(b).to_digit(16));
+    let mut bytes = Vec::with_capacity(src.len());
+    let mut from = Vec::with_capacity(src.len());
+    let mut i = 0;
+    while i < src.len() {
+        from.push(base + i);
+        match (src[i], hex(i + 1), hex(i + 2)) {
+            (b'%', Some(hi), Some(lo)) => {
+                bytes.push((hi * 16 + lo) as u8);
+                i += 3;
+            }
+            (b, ..) => {
+                bytes.push(b);
+                i += 1;
+            }
+        }
+    }
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut pos = 0;
+    for chunk in bytes.utf8_chunks() {
+        out.extend(
+            chunk
+                .valid()
+                .char_indices()
+                .map(|(k, c)| (c, from[pos + k])),
+        );
+        pos += chunk.valid().len();
+        if !chunk.invalid().is_empty() {
+            out.push((char::REPLACEMENT_CHARACTER, from[pos]));
+            pos += chunk.invalid().len();
+        }
+    }
+    out
+}
+
+/// Link style by what following the link does, read by [`classify`]: a jump within the document
+/// → `link_heading`, a file on this machine (`file:` URLs included) → `link_file`, anything else
+/// → `link_text`.
+pub(super) fn link_style_for(url: &str, theme: &Theme) -> Style {
+    match classify(url) {
+        Reference::ThisDocument { .. } => theme.link_heading,
+        Reference::Local { .. } => theme.link_file,
+        Reference::Url | Reference::OtherHost => theme.link_text,
+    }
 }
 
 #[cfg(test)]
@@ -207,5 +268,48 @@ mod tests {
     #[test]
     fn wrap_styled_chars_returns_one_empty_row_for_empty_input() {
         assert_eq!(wrap_styled_chars(&[], 5).len(), 1);
+    }
+
+    #[test]
+    fn link_fallback_shows_the_decoded_file_name() {
+        assert_eq!(link_fallback("docs/my%20notes.md"), "my notes.md");
+        assert_eq!(link_fallback("a.md?v=2#intro"), "a.md#intro");
+        assert_eq!(link_fallback("a.md#%E6%97%A5"), "a.md#日");
+        for url in ["https://example.com/a", "#top", "//host/x.md", "?v=2"] {
+            assert_eq!(link_fallback(url), url, "{url}");
+        }
+    }
+
+    #[test]
+    fn link_fallback_chars_sit_on_their_source() {
+        let at = |url| {
+            link_fallback_chars(url)
+                .into_iter()
+                .map(|(_, at)| at)
+                .collect::<Vec<_>>()
+        };
+        // `d/a%20b.md?v#%E6%97%A5x`: the space on its `%`, `日` on its first escape.
+        assert_eq!(
+            at("d/a%20b.md?v#%E6%97%A5x"),
+            [2, 3, 6, 7, 8, 9, 12, 13, 22]
+        );
+        assert_eq!(at("a%FF.md"), [0, 1, 2, 3, 4, 5, 6], "left undecoded");
+        assert_eq!(at("x#%FFy"), [0, 1, 2, 5], "one U+FFFD for the bad escape");
+        assert_eq!(at("https://e/a"), (0..11).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn links_are_styled_by_what_following_them_does() {
+        let theme = Theme::default();
+        for (url, style) in [
+            ("C:/x.md", theme.link_file),
+            ("file:///x.md", theme.link_file),
+            ("#top", theme.link_heading),
+            ("?v=2#top", theme.link_heading),
+            ("https://x", theme.link_text),
+            ("//host/x.md", theme.link_text),
+        ] {
+            assert_eq!(link_style_for(url, &theme), style, "{url}");
+        }
     }
 }

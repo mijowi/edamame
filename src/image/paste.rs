@@ -28,19 +28,19 @@ pub const DEFAULT_IMAGE_DIR: &str = "images";
 // ── Policy ────────────────────────────────────────────────────────────────
 
 /// The directory the document already keeps its images in: the most
-/// common parent among `urls` (its local image references), the first seen
-/// winning a tie, or [`DEFAULT_IMAGE_DIR`] when there are none.  An image
-/// beside the document yields `""`.
-///
-/// A destination is taken as a literal path, `\` and `/` alike separating
-/// its segments — percent-escapes are *not* decoded, because the image
-/// loader does not decode them either: `my%20pics/a.png` is loaded from a
-/// directory literally named `my%20pics`, so that is where a new image
-/// belongs too.
-pub fn infer_dir(urls: &[&str]) -> String {
+/// common parent among `paths` (the files its images name, from
+/// [`crate::markdown::local_image_paths`]), the first seen winning a tie,
+/// or [`DEFAULT_IMAGE_DIR`] when there are none.  An image beside the
+/// document yields `""`.  `\` and `/` alike separate segments.  A folder
+/// holding a `:` or a control character (`a:b`, decoded from `a%3Ab`) is
+/// skipped, since [`resolve_destination`] would refuse it.
+pub fn infer_dir<S: AsRef<str>>(paths: &[S]) -> String {
     let mut counts: Vec<(String, usize)> = Vec::new();
-    for url in urls {
-        let dir = parent_dir(url);
+    for path in paths {
+        let dir = parent_dir(path.as_ref());
+        if dir.chars().any(|c| c == ':' || c.is_control()) {
+            continue;
+        }
         match counts.iter_mut().find(|(d, _)| *d == dir) {
             Some((_, n)) => *n += 1,
             None => counts.push((dir, 1)),
@@ -55,8 +55,8 @@ pub fn infer_dir(urls: &[&str]) -> String {
 }
 
 /// `a/b/c.png` (or `a\b\c.png`) → `a/b`; `./c.png` and `c.png` → `""`.
-fn parent_dir(url: &str) -> String {
-    let parts: Vec<&str> = url
+fn parent_dir(path: &str) -> String {
+    let parts: Vec<&str> = path
         .split(['/', '\\'])
         .filter(|part| !part.is_empty() && *part != ".")
         .collect();
@@ -148,7 +148,7 @@ pub fn resolve_destination(input: &str, doc_dir: &Path) -> Result<Destination, S
 /// Windows drive (`C:`, including the drive-relative `C:foo`).  `/` and `\` both separate.
 ///
 /// The one rule for "relative to the document", shared by [`resolve_destination`] and
-/// [`crate::markdown::local_image_urls`].
+/// [`crate::markdown::local_image_paths`].
 pub fn is_rooted(path: &str) -> bool {
     let first = path.split(['/', '\\']).next().unwrap_or_default();
     path.starts_with(['/', '\\']) || first.contains(':')
@@ -237,13 +237,16 @@ mod tests {
     }
 
     #[test]
-    fn infer_dir_keeps_percent_escapes_literal_like_the_loader() {
-        assert_eq!(infer_dir(&["my%20pics/x.png"]), "my%20pics");
+    fn infer_dir_skips_a_folder_the_prompt_would_refuse() {
+        assert_eq!(
+            infer_dir(&["pics/a:b/x.png", "pics/a\nb/y.png", "img/z.png"]),
+            "img"
+        );
     }
 
     #[test]
     fn infer_dir_falls_back_to_images() {
-        assert_eq!(infer_dir(&[]), DEFAULT_IMAGE_DIR);
+        assert_eq!(infer_dir::<&str>(&[]), DEFAULT_IMAGE_DIR);
     }
 
     #[test]

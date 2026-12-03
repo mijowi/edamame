@@ -16,7 +16,7 @@ pub mod segment_break;
 pub mod table_layout;
 
 pub use ast::{heading_slug_text, inlines_to_plain, Block, Inline, LineSpan, SrcLines};
-pub use destination::{escape_destination, escape_destination_in_table, local_image_urls};
+pub use destination::{escape_destination, escape_destination_in_table, local_image_paths};
 pub use details::{DetailsId, DetailsState, Fold};
 pub use footnote_numbers::FootnoteNumbers;
 pub use inline_col_map::{strip_atx_closing, InlineColMap, RefLabels};
