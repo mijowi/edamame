@@ -12,6 +12,7 @@ Contributors: see [docs/dev/releasing.md](docs/dev/releasing.md) for how these n
 
 - Collapsible `<details>` sections. A section expands or collapses with a click on the summary or closing `▴`, or `Ctrl-Space` while inside. Sections start collapsed unless they have the `open` attribute. **Expand/collapse all sections** added to the command palette.
 - Images, Mermaid diagrams and single `$$` formulas inside list items, quotes and footnotes render as pictures, as they do at the top level. Before, an image there showed as a placeholder and a diagram as its code.
+- edamame now follows percent-encoded file paths for links and images, such as `[notes](my%20notes.md)` or `file:///home/u/my%20file.pdf`, as GitHub does. A literal `%` or `?` in a file name must now be written `%25` or `%3F`.
 
 ### Changed
 
@@ -22,7 +23,6 @@ Contributors: see [docs/dev/releasing.md](docs/dev/releasing.md) for how these n
 - A document nesting quotes or lists thousands of levels deep no longer crashes edamame. Nesting past 64 levels stops indenting further.
 - Math: automatic equation numbers of two or more digits now show every digit, `(10)` instead of `(1)`.
 - An external change to the open file is no longer missed when the operating system drops file-change events under heavy filesystem activity.
-- edamame now follows percent-encoded file paths for links and images, such as `[notes](my%20notes.md)` or `file:///home/u/my%20file.pdf`, as GitHub does. A literal `%` or `?` in a file name must now be written `%25` or `%3F`.
 - A pasted image whose file name contains `&`, ends in a space, or has a `\` before punctuation is now linked to the right file.
 
 ### Security
