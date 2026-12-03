@@ -65,9 +65,14 @@ pub trait FileWatcher: Send {
     fn force_reconcile(&self) -> Result<()>;
 }
 
-/// Worker commands.  The notify callback emits `Event`; the watcher's own methods emit the rest.
+/// Worker commands.  The notify callback emits `Event` and `Rescan`; the watcher's own methods
+/// emit the rest.
+#[derive(Debug)]
 enum WorkerCommand {
     Event(notify::Event),
+    /// The backend lost events (inotify queue overflow, FSEvents recovery, Windows buffer
+    /// overflow), so any change to the watched file may have gone unreported.
+    Rescan,
     SetPath(PathBuf),
     Clear,
     Reconcile,
@@ -104,13 +109,8 @@ impl NotifyWatcher {
         let inner =
             notify::recommended_watcher(move |res: notify::Result<notify::Event>| match res {
                 Ok(ev) => {
-                    // `Remove` is forwarded too; the post-debounce read tells a real deletion
-                    // from an atomic-rename replace (see `WatchedEvent`).
-                    if matches!(
-                        ev.kind,
-                        EventKind::Modify(_) | EventKind::Create(_) | EventKind::Remove(_)
-                    ) {
-                        let _ = cb_tx.send(WorkerCommand::Event(ev));
+                    if let Some(cmd) = command_for_event(ev) {
+                        let _ = cb_tx.send(cmd);
                     }
                 }
                 Err(err) => {
@@ -222,6 +222,14 @@ fn worker_loop(
                     debouncer.record(Instant::now());
                 }
             }
+            // Debounced rather than read at once: an overflow comes from a burst of events,
+            // and the read should land after the burst settles.  A read of unchanged contents
+            // is harmless — the App's hash filter drops it.
+            Ok(WorkerCommand::Rescan) => {
+                if current_path.is_some() {
+                    debouncer.record(Instant::now());
+                }
+            }
             Ok(WorkerCommand::Reconcile) => {
                 debouncer.clear();
                 if let Some(path) = current_path.clone() {
@@ -239,6 +247,23 @@ fn worker_loop(
             Err(mpsc::RecvTimeoutError::Disconnected) => break,
         }
     }
+}
+
+/// The worker command for a raw notify event, or `None` to drop it.
+///
+/// A rescan is checked before the kind filter: it can arrive as `EventKind::Other` with no paths,
+/// so neither the kind filter nor [`event_matches_path`] would let it through.  `Remove` is
+/// forwarded too; the post-debounce read tells a real deletion from an atomic-rename replace (see
+/// [`WatchedEvent`]).
+fn command_for_event(ev: notify::Event) -> Option<WorkerCommand> {
+    if ev.need_rescan() {
+        return Some(WorkerCommand::Rescan);
+    }
+    matches!(
+        ev.kind,
+        EventKind::Modify(_) | EventKind::Create(_) | EventKind::Remove(_)
+    )
+    .then_some(WorkerCommand::Event(ev))
 }
 
 /// True iff `event` reports a change to `target`.
@@ -486,5 +511,83 @@ mod tests {
             WatchedEvent::Removed { path: p } => assert_eq!(p, path),
             other => panic!("expected Removed, got {other:?}"),
         }
+    }
+
+    // ── Rescan ────────────────────────────────────────────────────────────────
+
+    /// A rescan as inotify reports a queue overflow: `Other`, no paths, the `Rescan` flag.
+    fn overflow_event() -> notify::Event {
+        notify::Event::new(EventKind::Other).set_flag(notify::event::Flag::Rescan)
+    }
+
+    #[test]
+    fn rescan_passes_the_kind_filter() {
+        assert!(matches!(
+            command_for_event(overflow_event()),
+            Some(WorkerCommand::Rescan)
+        ));
+    }
+
+    #[test]
+    fn kind_filter_keeps_content_changes_and_drops_the_rest() {
+        use notify::event::{AccessKind, ModifyKind};
+
+        let modify = notify::Event::new(EventKind::Modify(ModifyKind::Any));
+        assert!(matches!(
+            command_for_event(modify),
+            Some(WorkerCommand::Event(_))
+        ));
+        let access = notify::Event::new(EventKind::Access(AccessKind::Any));
+        assert!(command_for_event(access).is_none());
+        assert!(command_for_event(notify::Event::new(EventKind::Other)).is_none());
+    }
+
+    /// Run [`worker_loop`] on its own thread, fed directly: no OS notification involved.
+    fn spawn_worker(
+        window: Duration,
+    ) -> (
+        mpsc::Sender<WorkerCommand>,
+        mpsc::Receiver<WatchedEvent>,
+        JoinHandle<()>,
+    ) {
+        let (cmd_tx, cmd_rx) = mpsc::channel();
+        let (event_tx, event_rx) = mpsc::channel();
+        let worker = std::thread::spawn(move || worker_loop(cmd_rx, event_tx, window));
+        (cmd_tx, event_rx, worker)
+    }
+
+    #[test]
+    fn rescan_reads_the_watched_file_after_the_debounce_window() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("file.md");
+        std::fs::write(&path, "changed during overflow").expect("seed");
+
+        let (cmd_tx, rx, worker) = spawn_worker(Duration::from_millis(50));
+        cmd_tx.send(WorkerCommand::SetPath(path.clone())).unwrap();
+        cmd_tx.send(WorkerCommand::Rescan).unwrap();
+
+        let change = expect_change(
+            rx.recv_timeout(Duration::from_millis(1000))
+                .expect("a rescan must lead to a read"),
+        );
+        assert_eq!(change.path, path);
+        assert_eq!(change.contents, "changed during overflow");
+
+        cmd_tx.send(WorkerCommand::Shutdown).unwrap();
+        worker.join().unwrap();
+    }
+
+    #[test]
+    fn rescan_without_a_watched_path_reads_nothing() {
+        let (cmd_tx, rx, worker) = spawn_worker(Duration::from_millis(20));
+        cmd_tx.send(WorkerCommand::Rescan).unwrap();
+        std::thread::sleep(Duration::from_millis(150));
+        assert!(
+            rx.try_recv().is_err(),
+            "nothing is watched, so nothing to read"
+        );
+
+        cmd_tx.send(WorkerCommand::Shutdown).unwrap();
+        worker.join().unwrap();
     }
 }

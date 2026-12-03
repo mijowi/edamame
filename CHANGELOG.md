@@ -15,6 +15,7 @@ Contributors: see [docs/dev/releasing.md](docs/dev/releasing.md) for how these n
 ### Fixed
 
 - Math: automatic equation numbers of two or more digits now show every digit, `(10)` instead of `(1)`.
+- An external change to the open file is no longer missed when the operating system drops file-change events under heavy filesystem activity.
 
 ## [0.1.8] - 2026-11-19
 
