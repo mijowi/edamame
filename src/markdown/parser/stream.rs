@@ -244,6 +244,15 @@ pub(super) struct ContainerStart {
     range: Range<usize>,
 }
 
+/// What [`EventStream::into_parts`] hands back besides the blocks.
+/// Each field is its [`DocParse`](super::DocParse) namesake.
+pub(super) struct StreamParts {
+    pub ranges: Vec<Range<usize>>,
+    pub line_starts: Vec<usize>,
+    pub footnote_numbers: FootnoteNumbers,
+    pub figure_offsets: Vec<usize>,
+}
+
 pub(super) struct EventStream<'s, I>
 where
     I: Iterator<Item = (Event<'s>, Range<usize>)>,
@@ -268,6 +277,8 @@ where
     /// Containers (quotes, list items, footnote definitions) around the blocks being parsed.
     /// See [`super::MAX_CONTAINER_DEPTH`].
     depth: usize,
+    /// [`DocParse::figure_offsets`](super::DocParse::figure_offsets), in document order.
+    figures: Vec<usize>,
 }
 
 impl<'s, I> EventStream<'s, I>
@@ -286,6 +297,7 @@ where
             leaf: None,
             footnotes: FootnoteNumbers::default(),
             depth: 0,
+            figures: Vec::new(),
         }
     }
 
@@ -343,11 +355,25 @@ where
     }
 
     /// Drain the events the parser left unread, so the tracker sees every one, and hand back
-    /// the top-level blocks' byte ranges, every source line's starting byte, and the
-    /// document's footnote numbers.
-    pub(super) fn into_parts(mut self) -> (Vec<Range<usize>>, Vec<usize>, FootnoteNumbers) {
+    /// what the pass recorded.
+    pub(super) fn into_parts(mut self) -> StreamParts {
         while self.next().is_some() {}
-        (self.ranges.into_ranges(), self.lines.starts, self.footnotes)
+        // Defensive: pulldown-cmark reports events in source order, so this is one linear pass,
+        // but `holds_figure` binary-searches and an unsorted list would leave a figure as source.
+        self.figures.sort_unstable();
+        StreamParts {
+            ranges: self.ranges.into_ranges(),
+            line_starts: self.lines.starts,
+            footnote_numbers: self.footnotes,
+            figure_offsets: self.figures,
+        }
+    }
+
+    /// Note that the event [`next`](Self::next) just returned may start a figure (an image, a
+    /// `$$` formula, a `mermaid` fence): see [`DocParse::figure_offsets`](super::DocParse).
+    pub(super) fn note_figure(&mut self) {
+        let start = self.last_range().start;
+        self.figures.push(start);
     }
 
     /// Range of the event [`next`](Self::next) just returned.  Ask before peeking again: a peek

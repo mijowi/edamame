@@ -6,9 +6,9 @@ pub use details::{group_details, resolve_details, TopLevel};
 
 pub use post_pass::{
     attach_nested_tui_columns_comments, attach_trailing_tui_columns_comments,
-    display_math_block_body, promote_diagram_code_blocks, promote_diagram_fences,
+    display_math_block_body, holds_figure, promote_diagram_code_blocks,
     promote_display_math_paragraphs, promote_html_comments, promote_image_paragraphs,
-    reconstruct_broken_display_math, split_display_math_paragraphs, Hold,
+    promote_nested_figures, reconstruct_broken_display_math, split_display_math_paragraphs, Hold,
 };
 
 use std::ops::Range;
@@ -41,7 +41,8 @@ pub fn parse(text: &str) -> Vec<Block> {
     promote_html_comments(&mut blocks);
     attach_trailing_tui_columns_comments(&mut blocks, None);
     attach_nested_tui_columns_comments(&mut blocks);
-    promote_image_paragraphs(&mut blocks, None);
+    promote_image_paragraphs(&mut blocks);
+    promote_nested_figures(&mut blocks, |_| true, None, false);
     blocks
 }
 
@@ -80,6 +81,12 @@ pub struct DocParse {
     pub link_labels: Vec<String>,
     /// The numbers GitHub renders the document's footnote references as, for heading slugs.
     pub footnote_numbers: FootnoteNumbers,
+    /// The starting byte of every image, `$$` formula and `mermaid` fence, in document order: a
+    /// superset of the figures [`promote_nested_figures`] can promote, so `ParsedDoc` walks only
+    /// the containers whose range holds one.  Missing one would leave that figure as source, so
+    /// every parser path that builds an `Inline::Image`, a display `Inline::Math` or a
+    /// `mermaid`-tagged `Block::CodeBlock` notes it.
+    pub figure_offsets: Vec<usize>,
 }
 
 /// [`parse_raw_with_ranges`] with the rest of [`DocParse`].  `ParsedDoc::build`'s entry point.
@@ -95,13 +102,14 @@ pub fn parse_document(text: &str) -> DocParse {
         .collect();
     let mut events = EventStream::new(text, parser.into_offset_iter());
     let blocks = parse_blocks(&mut events, true);
-    let (ranges, line_starts, footnote_numbers) = events.into_parts();
+    let parts = events.into_parts();
     DocParse {
         blocks,
-        ranges,
-        line_starts,
+        ranges: parts.ranges,
+        line_starts: parts.line_starts,
         link_labels,
-        footnote_numbers,
+        footnote_numbers: parts.footnote_numbers,
+        figure_offsets: parts.figure_offsets,
     }
 }
 
@@ -365,6 +373,9 @@ where
     let (language, fenced) = match events.next() {
         Some(Event::Start(Tag::CodeBlock(CodeBlockKind::Fenced(lang)))) => {
             let s = lang.as_ref().trim().to_owned();
+            if post_pass::is_mermaid_tag(&s) {
+                events.note_figure();
+            }
             (if s.is_empty() { None } else { Some(s) }, true)
         }
         Some(Event::Start(Tag::CodeBlock(CodeBlockKind::Indented))) => (None, false),
@@ -827,6 +838,7 @@ where
             }
 
             Event::Start(Tag::Image { dest_url, .. }) => {
+                events.note_figure();
                 let alt_inlines = parse_inlines(events);
                 consume_end(events);
                 let alt = inlines_to_plain(&alt_inlines);
@@ -853,6 +865,7 @@ where
                 });
             }
             Event::DisplayMath(source) => {
+                events.note_figure();
                 inlines.push(Inline::Math {
                     source: source.into_string(),
                     display: true,

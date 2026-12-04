@@ -16,10 +16,11 @@ use crate::markdown::ast::to_u32;
 use crate::markdown::renderer::{for_each_image, holds_image};
 use crate::markdown::{
     attach_nested_tui_columns_comments, attach_trailing_tui_columns_comments, group_details,
-    heading_slug_text, parse_document, promote_diagram_fences, promote_display_math_paragraphs,
-    promote_html_comments, promote_image_paragraphs, reconstruct_broken_display_math,
-    resolve_details, split_display_math_paragraphs, Block, DetailsId, DetailsState, Fold, Hold,
-    ImageRowOverride, RefLabels, RenderCache, Renderer, RowOrigin, TopLevel,
+    heading_slug_text, holds_figure, parse_document, promote_diagram_code_blocks,
+    promote_display_math_paragraphs, promote_html_comments, promote_image_paragraphs,
+    promote_nested_figures, reconstruct_broken_display_math, resolve_details,
+    split_display_math_paragraphs, Block, DetailsId, DetailsState, Fold, Hold, ImageRowOverride,
+    RefLabels, RenderCache, Renderer, RowOrigin, TopLevel,
 };
 
 /// Metadata for one `Block::ImageBlock`, for the image loader and placeholder.
@@ -329,34 +330,39 @@ impl ParsedDoc {
         );
         attach_trailing_tui_columns_comments(&mut blocks, Some(&mut real_ranges));
         attach_nested_tui_columns_comments(&mut blocks);
+        // Nested figures first (see `promote_nested_figures`); the cursor's is left as source.
+        let held = Cell::new(None);
+        let hold =
+            hold_line.and_then(|line| Hold::locate(line, &real_ranges, &parse.line_starts, &held));
+        let figure_offsets = &parse.figure_offsets;
+        let mut diagram_sources = promote_nested_figures(
+            &mut blocks,
+            |i| holds_figure(&real_ranges[i], figure_offsets),
+            hold,
+            promote_diagrams,
+        );
         // Image-only paragraphs become `Block::ImageBlock` so the renderer reserves
         // multi-row space for the graphics overlay.  In place, so alignment stays 1:1.
-        let held = Cell::new(None);
-        let hold = |ranges: &[Range<usize>]| {
-            hold_line.and_then(|line| Hold::locate(line, ranges, &parse.line_starts, &held))
-        };
-        promote_image_paragraphs(&mut blocks, hold(&real_ranges));
+        promote_image_paragraphs(&mut blocks);
         // Rescue a `$$...$$` block whose interior LaTeX pulldown refused to close (an unbalanced
         // brace mid-typing): rebuild the display-math inline so it promotes like any other formula
         // instead of collapsing to prose and losing its reserved rows.  Runs in both branches so
         // the figures-off `math` code-block rendering stays consistent too.  Ranges and block
-        // count are untouched, so the 1:1 alignment holds.
+        // count are untouched, so the 1:1 alignment holds.  Top-level only, so the parser's
+        // figure offsets above needn't cover what it rescues.
         reconstruct_broken_display_math(&mut blocks, &real_ranges, source);
         // Fenced diagram blocks and `$$...$$`-only paragraphs take the same path.  Each returns a
         // `url → DiagramSource` map, merged and attached to `ImageBlockInfo.source` below so the
         // decode worker finds the source text without re-walking `blocks`.  Both are gated on
         // `promote_diagrams`: mermaid and display math share one consent switch, so a user who
         // declined keeps seeing the original source rather than a placeholder they can't render.
-        let diagram_sources = if promote_diagrams {
-            let mut sources = promote_diagram_fences(&mut blocks, hold(&real_ranges));
-            let math_hold = hold(&real_ranges);
-            sources.extend(promote_display_math_paragraphs(
+        if promote_diagrams {
+            diagram_sources.extend(promote_diagram_code_blocks(&mut blocks));
+            diagram_sources.extend(promote_display_math_paragraphs(
                 &mut blocks,
                 &mut real_ranges,
                 source,
-                math_hold,
             ));
-            sources
         } else {
             // Figures off: mermaid fences already ARE code blocks, but two
             // `$$...$$` formulas stacked with no blank line between them are
@@ -365,8 +371,7 @@ impl ParsedDoc {
             // fenced-style `math` code block — matching how the figures-on
             // path promotes them to one image block per formula.
             split_display_math_paragraphs(&mut blocks, &mut real_ranges, source);
-            HashMap::new()
-        };
+        }
         if let Some((override_start, widths)) = live_table_widths {
             apply_live_table_widths(&mut blocks, &real_ranges, source, *override_start, widths);
         }
@@ -1498,7 +1503,7 @@ mod tests {
             vec![Some(0), Some(0), Some(0), None],
         ];
         let (mut promoted, mut ranges) = crate::markdown::parse_raw_with_ranges(src);
-        promote_display_math_paragraphs(&mut promoted, &mut ranges, src, None);
+        promote_display_math_paragraphs(&mut promoted, &mut ranges, src);
         assert!(
             promoted
                 .iter()
@@ -1838,6 +1843,40 @@ mod tests {
                 "comment leaked into rendered output: {text:?}"
             );
         }
+    }
+
+    /// The figure-offset gate reads `real_ranges` after the `tui-columns` merge (one block fewer)
+    /// and the `<details>` split (one more), so a gate misaligned with the blocks would skip a
+    /// container holding a figure.
+    #[test]
+    fn nested_figures_promote_after_the_range_merges_and_splits() {
+        let src = "\
+| a | b |
+|---|---|
+| 1 | 2 |
+<!-- tui-columns: [5, 6] -->
+
+<details>
+<summary>More</summary>
+
+- ![in details](a.png)
+
+</details>
+<!-- after the closer -->
+
+- ![listed](b.png)
+
+> ```mermaid
+> graph TD
+> ```
+
+- $$
+  x^2
+  $$
+";
+        let doc = ParsedDoc::build(src, theme(), true, 24);
+        let nested = doc.image_blocks.iter().filter(|i| i.nested).count();
+        assert_eq!(nested, 4, "{:#?}", doc.image_blocks);
     }
 
     #[test]

@@ -66,26 +66,92 @@ impl<'a> Hold<'a> {
     }
 }
 
-/// Promote, with `promote`, every leaf of the containers in `block` that `candidate` accepts, at
-/// any depth, except one covering the held line, which is left and recorded as held.
+/// A figure inside a container, as [`promote_nested_figures`] finds it.
+#[derive(Clone, Copy)]
+enum NestedFigure {
+    Image,
+    Diagram,
+    Math,
+}
+
+impl NestedFigure {
+    /// The figure `block` promotes to, if any: an image-only paragraph, and with `diagrams` a
+    /// `mermaid` fence or a paragraph of exactly one `$$` formula (stacked formulas stay a
+    /// paragraph in a container).
+    fn of(block: &Block, diagrams: bool) -> Option<Self> {
+        match block {
+            Block::Paragraph { inlines, .. } => {
+                if extract_lone_image(inlines).is_some() {
+                    Some(Self::Image)
+                } else if diagrams
+                    && collect_display_math_only(inlines).is_some_and(|f| f.len() == 1)
+                {
+                    Some(Self::Math)
+                } else {
+                    None
+                }
+            }
+            Block::CodeBlock { .. } if diagrams && is_mermaid_fence(block) => Some(Self::Diagram),
+            _ => None,
+        }
+    }
+}
+
+/// Promote every figure inside a container (list item, quote, footnote) at any depth: image-only
+/// paragraphs, and with `diagrams` `mermaid` fences and single-formula `$$` paragraphs too.  The
+/// [`Hold`]'s figure is left as its source and recorded as held.  Top-level figures are the
+/// top-level passes' ([`promote_image_paragraphs`], [`promote_diagram_code_blocks`],
+/// [`promote_display_math_paragraphs`]).  Returns the diagrams' `url → DiagramSource` map.
+///
+/// One walk for all three kinds, and only into the top-level blocks `may_hold` accepts:
+/// `ParsedDoc` answers from the byte offsets the parser recorded
+/// ([`super::DocParse::figure_offsets`]), so a document without nested figures skips the walk.
+/// In place, so the top-level ranges stay 1:1.
+pub fn promote_nested_figures(
+    blocks: &mut [Block],
+    mut may_hold: impl FnMut(usize) -> bool,
+    hold: Option<Hold<'_>>,
+    diagrams: bool,
+) -> HashMap<String, DiagramSource> {
+    let mut sources = HashMap::new();
+    for (i, block) in blocks.iter_mut().enumerate() {
+        if is_container(block) && may_hold(i) {
+            promote_in_containers(block, Hold::in_block(hold, i), diagrams, &mut sources);
+        }
+    }
+    sources
+}
+
+/// Whether `range` holds one of `figure_offsets` ([`super::DocParse::figure_offsets`], sorted):
+/// `ParsedDoc`'s `may_hold` for [`promote_nested_figures`].
+pub fn holds_figure(range: &Range<usize>, figure_offsets: &[usize]) -> bool {
+    let first = figure_offsets.partition_point(|&o| o < range.start);
+    figure_offsets.get(first).is_some_and(|&o| o < range.end)
+}
+
+fn is_container(block: &Block) -> bool {
+    matches!(
+        block,
+        Block::BlockQuote { .. } | Block::FootnoteDefinition { .. } | Block::List { .. }
+    )
+}
+
+/// [`promote_nested_figures`] over one container, recursively.
 fn promote_in_containers(
     block: &mut Block,
     hold: Option<Hold<'_>>,
-    candidate: &impl Fn(&Block) -> bool,
-    promote: &mut impl FnMut(&mut Block),
+    diagrams: bool,
+    sources: &mut HashMap<String, DiagramSource>,
 ) {
     for_each_child_list(block, |children| {
         for child in children.iter_mut() {
-            if matches!(
-                child,
-                Block::BlockQuote { .. } | Block::FootnoteDefinition { .. } | Block::List { .. }
-            ) {
-                promote_in_containers(child, hold, candidate, promote);
+            if is_container(child) {
+                promote_in_containers(child, hold, diagrams, sources);
                 continue;
             }
-            if !candidate(child) {
+            let Some(figure) = NestedFigure::of(child, diagrams) else {
                 continue;
-            }
+            };
             if let Some(hold) = hold {
                 let span = child.span();
                 if span.contains(&hold.line) {
@@ -95,36 +161,35 @@ fn promote_in_containers(
                     continue;
                 }
             }
-            promote(child);
+            match figure {
+                NestedFigure::Image => promote_image(child),
+                NestedFigure::Diagram => promote_mermaid(child, sources),
+                NestedFigure::Math => promote_lone_formula(child, sources),
+            }
         }
     });
 }
 
 /// Collapse a `Block::Paragraph` whose only substantive inline is an `Inline::Image` into
-/// a `Block::ImageBlock`, at any depth (but the [`Hold`]'s).  In place, so the top-level ranges
-/// stay 1:1.
-pub fn promote_image_paragraphs(blocks: &mut [Block], hold: Option<Hold<'_>>) {
-    let candidate = |block: &Block| matches!(block, Block::Paragraph { inlines, .. } if extract_lone_image(inlines).is_some());
-    let mut promote = |block: &mut Block| {
-        if let Block::Paragraph { inlines, src } = block {
-            if let Some((alt, url)) = extract_lone_image(inlines) {
-                let src = std::mem::take(src);
-                *block = Block::ImageBlock { alt, url, src };
-            }
-        }
-    };
-    for (i, block) in blocks.iter_mut().enumerate() {
-        if candidate(block) {
-            promote(block);
-        } else {
-            promote_in_containers(block, Hold::in_block(hold, i), &candidate, &mut promote);
+/// a `Block::ImageBlock`.  Top-level blocks only: nested ones are [`promote_nested_figures`]'s.
+/// In place, so the top-level ranges stay 1:1.
+pub fn promote_image_paragraphs(blocks: &mut [Block]) {
+    blocks.iter_mut().for_each(promote_image);
+}
+
+/// `block` as an image block, if it is an image-only paragraph.
+fn promote_image(block: &mut Block) {
+    if let Block::Paragraph { inlines, src } = block {
+        if let Some((alt, url)) = extract_lone_image(inlines) {
+            let src = std::mem::take(src);
+            *block = Block::ImageBlock { alt, url, src };
         }
     }
 }
 
-/// Replace every `mermaid`-tagged fenced code block with a synthetic `Block::ImageBlock`,
-/// returning the `url → DiagramSource` map so `ParsedDoc` can hand the source to the
-/// decode worker.
+/// Replace every top-level `mermaid`-tagged fenced code block with a synthetic
+/// `Block::ImageBlock`, returning the `url → DiagramSource` map so `ParsedDoc` can hand the
+/// source to the decode worker.  Nested fences are [`promote_nested_figures`]'s.
 ///
 /// Only the bare `mermaid` tag is matched (not `mermaidjs`, `diagram`, …): GitHub and
 /// mermaid.js accept only that, so accepting more would render here what falls back to a
@@ -132,46 +197,66 @@ pub fn promote_image_paragraphs(blocks: &mut [Block], hold: Option<Hold<'_>>) {
 /// [`crate::document::ParsedDoc::build_with_overrides`], so `parse`'s other consumers
 /// still see the raw code block.
 pub fn promote_diagram_code_blocks(blocks: &mut [Block]) -> HashMap<String, DiagramSource> {
-    promote_diagram_fences(blocks, None)
-}
-
-/// [`promote_diagram_code_blocks`], at any depth but the [`Hold`]'s.
-pub fn promote_diagram_fences(
-    blocks: &mut [Block],
-    hold: Option<Hold<'_>>,
-) -> HashMap<String, DiagramSource> {
     let mut sources = HashMap::new();
-    let candidate = |block: &Block| {
-        matches!(
-            block,
-            Block::CodeBlock { language: Some(lang), .. } if lang.eq_ignore_ascii_case("mermaid")
-        )
-    };
-    let mut promote = |block: &mut Block| {
-        let placeholder = Block::HorizontalRule {
-            src: SrcLines::default(),
-        };
-        let Block::CodeBlock { content, src, .. } = std::mem::replace(block, placeholder) else {
-            // Unreachable per `candidate`; a safe fallback rather than a panic.
-            return;
-        };
-        let source = DiagramSource::Mermaid(content);
-        let url = crate::diagram::synthetic_url(&source);
-        sources.insert(url.clone(), source);
-        *block = Block::ImageBlock {
-            alt: "mermaid diagram".to_string(),
-            url,
-            src,
-        };
-    };
-    for (i, block) in blocks.iter_mut().enumerate() {
-        if candidate(block) {
-            promote(block);
-        } else {
-            promote_in_containers(block, Hold::in_block(hold, i), &candidate, &mut promote);
+    for block in blocks.iter_mut() {
+        if is_mermaid_fence(block) {
+            promote_mermaid(block, &mut sources);
         }
     }
     sources
+}
+
+/// Whether `block` is a `mermaid` fence, the tag matched case-insensitively.
+fn is_mermaid_fence(block: &Block) -> bool {
+    matches!(
+        block,
+        Block::CodeBlock { language: Some(lang), .. } if is_mermaid_tag(lang)
+    )
+}
+
+/// Whether a fence's info string names `mermaid`.  The parser's figure offsets
+/// ([`super::DocParse::figure_offsets`]) and the promotion share it, so they can't disagree.
+pub(super) fn is_mermaid_tag(lang: &str) -> bool {
+    lang.eq_ignore_ascii_case("mermaid")
+}
+
+/// `block`, a `mermaid` fence, as a diagram image block, its source added to `sources`.
+fn promote_mermaid(block: &mut Block, sources: &mut HashMap<String, DiagramSource>) {
+    let placeholder = Block::HorizontalRule {
+        src: SrcLines::default(),
+    };
+    let Block::CodeBlock { content, src, .. } = std::mem::replace(block, placeholder) else {
+        // Unreachable per `is_mermaid_fence`; a safe fallback rather than a panic.
+        return;
+    };
+    let source = DiagramSource::Mermaid(content);
+    let url = crate::diagram::synthetic_url(&source);
+    sources.insert(url.clone(), source);
+    *block = Block::ImageBlock {
+        alt: "mermaid diagram".to_string(),
+        url,
+        src,
+    };
+}
+
+/// `block`, a paragraph of exactly one `$$` formula, as a math image block keeping its own
+/// [`SrcLines`], its source added to `sources`.
+fn promote_lone_formula(block: &mut Block, sources: &mut HashMap<String, DiagramSource>) {
+    let Block::Paragraph { inlines, src } = block else {
+        return;
+    };
+    let Some(&[formula]) = collect_display_math_only(inlines).as_deref() else {
+        return;
+    };
+    let diagram_source = DiagramSource::Latex(formula.to_owned());
+    let url = crate::diagram::synthetic_url(&diagram_source);
+    sources.insert(url.clone(), diagram_source);
+    let src = std::mem::take(src);
+    *block = Block::ImageBlock {
+        alt: "math".to_string(),
+        url,
+        src,
+    };
 }
 
 /// Rescue a `$$…$$`-delimited paragraph that pulldown-cmark left as plain text.
@@ -248,40 +333,14 @@ pub fn reconstruct_broken_display_math(
 /// Called from [`crate::document::ParsedDoc::build_with_overrides`] only — not [`super::parse`] —
 /// like [`promote_diagram_code_blocks`], so other `parse` consumers keep seeing the paragraph.
 ///
-/// Inside a container a paragraph of exactly one formula promotes too (but the [`Hold`]'s),
-/// keeping its own [`SrcLines`]; stacked formulas there stay a paragraph.
+/// Top-level paragraphs only: inside a container a paragraph of exactly one formula is
+/// [`promote_nested_figures`]'s.
 pub fn promote_display_math_paragraphs(
     blocks: &mut Vec<Block>,
     real_ranges: &mut Vec<Range<usize>>,
     source: &str,
-    hold: Option<Hold<'_>>,
 ) -> HashMap<String, DiagramSource> {
     let mut sources = HashMap::new();
-    // Nested first, while `blocks` is still 1:1 with the ranges the hold was located in.
-    let candidate = |block: &Block| {
-        matches!(block, Block::Paragraph { inlines, .. }
-            if collect_display_math_only(inlines).is_some_and(|f| f.len() == 1))
-    };
-    let mut promote = |block: &mut Block| {
-        let Block::Paragraph { inlines, src } = block else {
-            return;
-        };
-        let Some(&[formula]) = collect_display_math_only(inlines).as_deref() else {
-            return;
-        };
-        let diagram_source = DiagramSource::Latex(formula.to_owned());
-        let url = crate::diagram::synthetic_url(&diagram_source);
-        sources.insert(url.clone(), diagram_source);
-        let src = std::mem::take(src);
-        *block = Block::ImageBlock {
-            alt: "math".to_string(),
-            url,
-            src,
-        };
-    };
-    for (i, block) in blocks.iter_mut().enumerate() {
-        promote_in_containers(block, Hold::in_block(hold, i), &candidate, &mut promote);
-    }
     let mut out: Vec<Block> = Vec::with_capacity(blocks.len());
     let mut out_ranges: Vec<Range<usize>> = Vec::with_capacity(real_ranges.len());
     for (block, range) in blocks.drain(..).zip(real_ranges.drain(..)) {
@@ -689,5 +748,104 @@ fn for_each_child_list(block: &mut Block, mut f: impl FnMut(&mut Vec<Block>)) {
         Block::BlockQuote { blocks, .. } | Block::FootnoteDefinition { blocks, .. } => f(blocks),
         Block::List { items, .. } => items.iter_mut().for_each(|item| f(&mut item.blocks)),
         _ => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::markdown::parser::parse_document;
+
+    /// Image blocks in `blocks`, at any depth.
+    fn image_blocks(blocks: &[Block]) -> usize {
+        let mut count = 0;
+        for block in blocks {
+            match block {
+                Block::ImageBlock { .. } => count += 1,
+                Block::BlockQuote { blocks, .. } | Block::FootnoteDefinition { blocks, .. } => {
+                    count += image_blocks(blocks)
+                }
+                Block::List { items, .. } => {
+                    count += items.iter().map(|i| image_blocks(&i.blocks)).sum::<usize>()
+                }
+                _ => {}
+            }
+        }
+        count
+    }
+
+    /// The walk `ParsedDoc` runs, gated on the parser's figure offsets, and the full walk.
+    fn gated_and_full(src: &str) -> [(Vec<Block>, Vec<String>); 2] {
+        let parse = parse_document(src);
+        let (ranges, offsets) = (&parse.ranges, &parse.figure_offsets);
+        let mut gated = parse.blocks.clone();
+        let mut full = parse.blocks.clone();
+        let may_hold = |i: usize| holds_figure(&ranges[i], offsets);
+        let urls = |sources: HashMap<String, DiagramSource>| {
+            let mut urls: Vec<String> = sources.into_keys().collect();
+            urls.sort();
+            urls
+        };
+        let gated_urls = urls(promote_nested_figures(&mut gated, may_hold, None, true));
+        let full_urls = urls(promote_nested_figures(&mut full, |_| true, None, true));
+        [(gated, gated_urls), (full, full_urls)]
+    }
+
+    /// Every shape a nested figure arrives in reaches the parser's offsets, so skipping the
+    /// containers without one promotes exactly what the full walk does.
+    #[test]
+    fn figure_offsets_cover_every_nested_figure() {
+        let src = "\
+- ![tight](a.png)
+- second
+
+- ![loose](b.png)
+
+  ![second paragraph](c.png)
+
+  - deeper
+    - ![deepest](d.png)
+
+> ![quoted](e.png)
+>
+> - ![quoted item][ref]
+
+- ```Mermaid
+  flowchart TD
+  A-->B
+  ```
+- $$
+  x^2
+  $$
+
+Text.[^n]
+
+[^n]: ![in a footnote](f.png)
+
+[ref]: g.png
+";
+        let [gated, full] = gated_and_full(src);
+        assert_eq!(gated, full);
+        // Not vacuous: every nested figure above promoted.
+        assert_eq!(image_blocks(&full.0), 9, "{:#?}", full.0);
+        assert_eq!(full.1.len(), 2, "the diagram's and the formula's sources");
+    }
+
+    /// The lists benchmark's shape records nothing, so `ParsedDoc` skips the walk.
+    #[test]
+    fn a_document_without_figures_records_no_offsets() {
+        let src = "\
+- [ ] task with **bold** text
+  - [x] nested completed item
+    - deeper item with a [link](https://example.com)
+- second item with `code` and $inline$ math
+
+> a quote with ```rust``` text
+
+```rust
+fn main() {}
+```
+";
+        assert!(parse_document(src).figure_offsets.is_empty());
     }
 }

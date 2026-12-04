@@ -22,10 +22,11 @@ pub use footnote_numbers::FootnoteNumbers;
 pub use inline_col_map::{strip_atx_closing, InlineColMap, RefLabels};
 pub use parser::{
     attach_nested_tui_columns_comments, attach_trailing_tui_columns_comments,
-    display_math_block_body, group_details, parse, parse_document, parse_raw_with_ranges,
-    promote_diagram_code_blocks, promote_diagram_fences, promote_display_math_paragraphs,
-    promote_html_comments, promote_image_paragraphs, reconstruct_broken_display_math,
-    resolve_details, split_display_math_paragraphs, DocParse, Hold, TopLevel,
+    display_math_block_body, group_details, holds_figure, parse, parse_document,
+    parse_raw_with_ranges, promote_diagram_code_blocks, promote_display_math_paragraphs,
+    promote_html_comments, promote_image_paragraphs, promote_nested_figures,
+    reconstruct_broken_display_math, resolve_details, split_display_math_paragraphs, DocParse,
+    Hold, TopLevel,
 };
 pub use render_cache::RenderCache;
 pub use renderer::{ImageRowOverride, Renderer};
