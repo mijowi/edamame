@@ -12,7 +12,8 @@
 # second.  A case whose change after the first rounds is at least the threshold gets more
 # rounds, to tell a real change from noise.  A case's change is the median of its
 # rounds' tree/base ratios, and the closing summary lists the cases that moved the same way
-# in every round, by at least the threshold.
+# in every round, by at least the threshold.  While the cases run, a status line on stderr
+# shows the progress, when stderr is a terminal.
 #
 # Environment:
 #   EDAMAME_BENCH_CORE=N       pin the benches to CPU N with taskset (Linux; recommended
@@ -50,8 +51,13 @@ esac
 
 cd "$(git rev-parse --show-toplevel)"
 
-die() { printf 'error: %s\n' "$*" >&2; exit 1; }
-step() { printf '\n==> %s\n' "$*"; }
+# The status line: drawn on stderr in place, and only when stderr is a terminal, so a
+# piped or redirected run prints nothing until the summary.
+status=false
+[[ -t 2 ]] && status=true
+clear_status() { if $status; then printf '\r\033[K' >&2; fi; }
+die() { clear_status; printf 'error: %s\n' "$*" >&2; exit 1; }
+step() { clear_status; printf '\n==> %s\n' "$*"; }
 [[ $# -le 1 ]] || die "usage: $0 [REF]"
 if ! [[ $rounds =~ ^[0-9]+$ ]] || ((rounds < 2)); then
     die "EDAMAME_BENCH_ROUNDS must be a whole number, 2 or more"
@@ -132,6 +138,7 @@ time_case() {
     # `${pin[@]+...}`: bash before 4.4 treats an empty array as unset under `set -u`.
     if ! CRITERION_HOME=$home ${pin[@]+"${pin[@]}"} "$1" --bench --noplot --exact "$2" \
         --warm-up-time "$warm_up" --measurement-time "$measure" </dev/null >"$logs/run" 2>&1; then
+        clear_status
         cat "$logs/run" >&2
         die "the bench failed: $2"
     fi
@@ -143,7 +150,7 @@ time_case() {
     printf '%s\n' "$ns"
 }
 
-# Shared by the progress lines and the summary: a time in ns at a readable unit.
+# For the summary: a time in ns at a readable unit, and a ratio as a percent change.
 awk_lib='
     function dur(ns) {
         if (ns >= 1e9) return sprintf("%.3f s", ns / 1e9)
@@ -157,7 +164,7 @@ awk_lib='
 target_dir="$PWD/target"
 worktree=$(mktemp -d)
 logs=$(mktemp -d)
-trap 'git worktree remove --force "$worktree" 2>/dev/null || true; rm -rf "$worktree" "$logs"' EXIT
+trap 'clear_status; git worktree remove --force "$worktree" 2>/dev/null || true; rm -rf "$worktree" "$logs"' EXIT
 step "Checking out $ref ($short) into a temporary worktree"
 git worktree add --detach "$worktree" "$commit"
 
@@ -179,24 +186,48 @@ sed -n 's/: benchmark$//p' "$logs/list" >"$logs/cases"
 cases=$(wc -l <"$logs/cases" | tr -d ' ')
 ((cases > 0)) || die "no bench case matches the filter: $filter"
 
+# Seconds $1 as "42s" or "3m07s".
+fmt_secs() {
+    if (($1 < 60)); then printf '%ds' "$1"; else printf '%dm%02ds' $(($1 / 60)) $(($1 % 60)); fi
+}
+
+# Redraw the status line for round $1 of $2, case $3 of $4 (named $5), with $6 of the
+# phase's $7 case pairs done.  The time left is the phase's average pair time so far times
+# the pairs left; until the first rounds end, it can't include the recheck, whose size
+# they decide.  Cut to the terminal's width, case name last, so a resize can't wrap it
+# onto a second line that `\r` would not reach.
+draw_status() {
+    $status || return 0
+    local cols line left=""
+    if (($6 > 0)); then
+        left=", ~$(fmt_secs $(((SECONDS - phase_start) * ($7 - $6) / $6))) left"
+        if [[ $phase == first ]] && ((extra > 0)); then left="$left + recheck"; fi
+    fi
+    line="round $1/$2, case $3/$4, $(($6 * 100 / $7))%, $(fmt_secs $((SECONDS - bench_start))) elapsed$left: $5"
+    cols=$(stty size 2>/dev/null </dev/tty | cut -d' ' -f2) || true
+    [[ $cols =~ ^[0-9]+$ ]] && ((cols >= 20)) || cols=80
+    printf '\r\033[K%s' "${line:0:cols-1}" >&2
+}
+
 # Time rounds $1 to $2 of every case listed in file $3, both builds per case, back to back.
 run_rounds() {
-    local round i name order side bin ns base_ns tree_ns
+    local round i name order side bin ns n pairs_done=0
+    n=$(wc -l <"$3" | tr -d ' ')
+    phase_start=$SECONDS
     for ((round = $1; round <= $2; round++)); do
         i=0
         while IFS= read -r name; do
             i=$((i + 1))
+            draw_status "$round" "$2" "$i" "$n" "$name" "$pairs_done" $((($2 - $1 + 1) * n))
             # Alternate which build goes first, by round and by case, so neither build
             # systematically runs in the second slot of a pair.
             if (((round + i) % 2)); then order="base tree"; else order="tree base"; fi
             for side in $order; do
                 if [[ $side == base ]]; then bin=$base_bin; else bin=$tree_bin; fi
                 ns=$(time_case "$bin" "$name")
-                if [[ $side == base ]]; then base_ns=$ns; else tree_ns=$ns; fi
                 printf '%s %s %s %s\n' "$name" "$round" "$side" "$ns" >>"$results"
             done
-            awk -v round="$round" -v last="$2" -v name="$name" -v b="$base_ns" -v t="$tree_ns" \
-                "$awk_lib"'BEGIN { printf "round %d/%d  %-38s base %-11s tree %-11s %s\n", round, last, name, dur(b), dur(t), pct(t / b) }'
+            pairs_done=$((pairs_done + 1))
         done <"$3"
     done
 }
@@ -229,6 +260,8 @@ case_stats() {
 
 step "Benching $ref ($short) and the current tree: $cases cases, $rounds rounds, $where"
 results=$logs/results
+bench_start=$SECONDS
+phase=first
 run_rounds 1 "$rounds" "$logs/cases"
 
 if ((extra > 0)); then
@@ -241,6 +274,7 @@ if ((extra > 0)); then
     rechecks=$(wc -l <"$logs/recheck" | tr -d ' ')
     if ((rechecks > 0)); then
         step "Rechecking the $rechecks cases that moved at least ${threshold}%: $extra more rounds"
+        phase=recheck
         run_rounds $((rounds + 1)) $((rounds + extra)) "$logs/recheck"
     fi
 fi
