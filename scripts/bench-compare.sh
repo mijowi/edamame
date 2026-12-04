@@ -1,19 +1,28 @@
 #!/usr/bin/env bash
-# Bench a base revision and the current tree back to back, and report each case's change.
+# Bench a base revision and the current tree in alternation, and report each case's change.
 #
 #   scripts/bench-compare.sh            # compare against develop (for a pull request)
 #   scripts/bench-compare.sh v0.1.6     # compare against any commit, branch or tag
 #
 # The base is checked out into a temporary worktree and built into this checkout's
-# target/, so both builds share a toolchain, the dependency builds, and the machine's
-# state during the run.  The current tree includes uncommitted changes.  A closing summary
-# lists the cases criterion judged improved or regressed, both for the base against its own
-# previous saved run (a noise check) and for the current tree against the base.
+# target/, so both builds share a toolchain and the dependency builds.  The current tree
+# includes uncommitted changes.  Each case is then timed in rounds: base and tree back to
+# back, the order swapped from one pair to the next, so a slowdown partway through the
+# run (heat, a background job) lands on both builds alike instead of on whichever ran
+# second.  A case whose change after the first rounds is at least the threshold gets more
+# rounds, to tell a real change from noise.  A case's change is the median of its
+# rounds' tree/base ratios, and the closing summary lists the cases that moved the same way
+# in every round, by at least the threshold.
 #
 # Environment:
-#   EDAMAME_BENCH_CORE=N     pin both runs to CPU N with taskset (Linux; recommended
-#                            on hybrid CPUs)
-#   EDAMAME_BENCH_FILTER=RE  criterion filter (default: the end-to-end cases)
+#   EDAMAME_BENCH_CORE=N       pin the benches to CPU N with taskset (Linux; recommended
+#                              on hybrid CPUs)
+#   EDAMAME_BENCH_FILTER=RE    criterion filter (default: the end-to-end cases)
+#   EDAMAME_BENCH_ROUNDS=N     rounds for every case (default 4, at least 2)
+#   EDAMAME_BENCH_EXTRA_ROUNDS=N  further rounds for a case that moved at least the
+#                              threshold (default 4; 0 turns the recheck off)
+#   EDAMAME_BENCH_THRESHOLD=P  the smallest change, in percent, that counts (default 5;
+#                              a ratio, so 5 counts a speedup from -4.8%)
 #
 # Refuses when the bench harness differs between the two, since the runs would time
 # different things; changes to whole-line comments under benches/ don't count.  See
@@ -24,6 +33,15 @@ set -euo pipefail
 
 filter=${EDAMAME_BENCH_FILTER:-'^(full_pipeline|visual_cache)'}
 core=${EDAMAME_BENCH_CORE:-}
+rounds=${EDAMAME_BENCH_ROUNDS:-4}
+extra=${EDAMAME_BENCH_EXTRA_ROUNDS:-4}
+threshold=${EDAMAME_BENCH_THRESHOLD:-5}
+# Each run of one case is much shorter than the harness's own (config() in
+# benches/pipeline.rs): the rounds supply the repetition, and short runs keep each
+# base/tree pair close together in time.  A slow case runs past this anyway, since
+# criterion takes at least 10 samples of at least one iteration each.
+warm_up=0.2
+measure=0.5
 
 # Before the `cd` below, which would break a relative "$0".
 case ${1:-} in
@@ -35,13 +53,15 @@ cd "$(git rev-parse --show-toplevel)"
 die() { printf 'error: %s\n' "$*" >&2; exit 1; }
 step() { printf '\n==> %s\n' "$*"; }
 [[ $# -le 1 ]] || die "usage: $0 [REF]"
+if ! [[ $rounds =~ ^[0-9]+$ ]] || ((rounds < 2)); then
+    die "EDAMAME_BENCH_ROUNDS must be a whole number, 2 or more"
+fi
+[[ $extra =~ ^[0-9]+$ ]] || die "EDAMAME_BENCH_EXTRA_ROUNDS must be a whole number"
+[[ $threshold =~ ^[0-9]+(\.[0-9]+)?$ ]] || die "EDAMAME_BENCH_THRESHOLD must be a non-negative number"
 
 ref=${1:-develop}
 commit=$(git rev-parse --verify --quiet "$ref^{commit}") || die "unknown revision: $ref"
 short=$(git rev-parse --short "$commit")
-# Criterion stores a baseline as a directory, so the name can't contain a slash.  The commit
-# is part of it so a re-run's noise check compares the same code even after the ref moves.
-baseline=$(printf '%s-%s' "$ref" "$short" | tr -c 'A-Za-z0-9._-' '_')
 
 git merge-base --is-ancestor "$commit" HEAD ||
     echo "warning: HEAD is not based on $ref ($short); the comparison includes every difference between them, not just this branch's. Rebase first." >&2
@@ -88,63 +108,51 @@ if [[ -n $core ]]; then
     fi
 fi
 
-# Print the cases criterion judged "improved" or "regressed" in log $2, under heading $1.
-# Each comes with its change and the run's mean time, each with its 95% confidence interval;
-# with a third log, also that case's mean time there, since a noisy run on either side can
-# produce the verdict.  Reads criterion's console report, which is a pipe here, so it
-# carries no progress redraws.  The reported time is the mean only because every group
-# samples flat (`group()` in benches/pipeline.rs); under linear sampling criterion reports
-# the slope instead, while its change stays the mean's.
-summarize() {
-    # LC_ALL=C: `length` counts bytes in every awk, and pad() subtracts the UTF-8
-    # continuation bytes of a "−" or "µ" so the columns line up.
-    LC_ALL=C awk -v heading="$1" -v base="${3:-}" '
-        function inside(s, parts) { sub(/.*\[/, "", s); sub(/\].*/, "", s); return split(s, parts, " ") }
-        function pad(s, w, t, n) { t = s; gsub(/[\200-\277]/, "", t); for (n = w - length(t); n > 0; n--) s = s " "; return s }
-        # criterion prints an interval as [low estimate high]; times carry a unit after each.
-        function span(s, p, n) {
-            n = inside(s, p)
-            return n == 6 ? pad(p[3] " " p[4], 13) "  95% CI [" p[1] " " p[2] ", " p[5] " " p[6] "]" : "?"
-        }
-        function change(s, p, n) { n = inside(s, p); return n == 3 ? pad(p[2], 13) "  95% CI [" p[1] ", " p[3] "]" : "?" }
-        function row(label, value) { return sprintf("\n             %-10s %s", label, value) }
-        FNR == 1 { name = "" }
-        /^(Benchmarking |Found |Warning|Gnuplot )/ { next }
-        /^[^ \t]/ { name = $1 }
-        / time: +\[/ {
-            if (FILENAME == base) { base_time[name] = span($0); next }
-            time[name] = span($0); cases++
-        }
-        FILENAME == base { next }
-        / change: +\[/ { delta[name] = change($0); compared++ }
-        # Every comparison ends in one of these four; counting them catches a reworded one.
-        /^[ \t]+(Performance has (regressed|improved)|Change within noise threshold|No change in performance detected)\.$/ {
-            verdicts++
-        }
-        /Performance has (regressed|improved)\./ {
-            verdict = /regressed/ ? "regressed" : "improved"
-            out[++hits] = sprintf("  %-9s  %s", verdict, name) row("change", delta[name]) \
-                (base == "" ? row("this run", time[name]) : row("base", base_time[name]) row("tree", time[name]))
-        }
-        END {
-            printf "\n%s\n", heading
-            # Without these checks, a change to the report format of criterion would read
-            # as "nothing changed".
-            if (!cases) {
-                print "  warning: found no results in criterion'\''s output; its report format may have"
-                print "  changed (after a criterion upgrade?), and this summary needs updating to match"
-                exit
-            }
-            if (!compared) { print "  no earlier baseline to compare with"; exit }
-            if (verdicts != compared) {
-                printf "  warning: %d of %d comparisons ended in no verdict this summary recognizes; criterion'\''s\n", compared - verdicts, compared
-                print "  report format may have changed, so the list below may be incomplete"
-            }
-            printf "  %d of %d cases changed beyond noise\n", hits, cases
-            for (i = 1; i <= hits; i++) print out[i]
-        }
-    ' ${3:+"$3"} "$2"
+# Build the pipeline bench in the current directory and print its binary's path.  Running
+# the binary directly, rather than through `cargo bench`, keeps cargo's own start-up out of
+# every run and gives both builds an exact path.
+build_bench() {
+    local exe
+    cargo bench --bench pipeline --no-run --message-format=json-render-diagnostics \
+        >"$logs/build" || die "the bench failed to build in $PWD"
+    exe=$(grep -F '"kind":["bench"],"crate_types":["bin"],"name":"pipeline"' "$logs/build" |
+        sed -n 's/.*"executable":"\([^"]*\)".*/\1/p' | tail -n 1)
+    [[ -n $exe && -x $exe ]] || die "found no pipeline bench binary in cargo's build output; its JSON format may have changed"
+    printf '%s\n' "$exe"
 }
+
+# Time case $2 with bench binary $1, and print its median time per iteration in ns.  Each
+# run gets an empty criterion directory, so criterion compares it with nothing and the
+# only `new/estimates.json` there is this run's.  A sample's time is a mean over its
+# iterations, and a slowdown only ever adds time, so the median of the samples is less
+# swayed by a slow stretch than their mean.
+time_case() {
+    local home=$logs/criterion est ns
+    rm -rf "$home"
+    # `${pin[@]+...}`: bash before 4.4 treats an empty array as unset under `set -u`.
+    if ! CRITERION_HOME=$home ${pin[@]+"${pin[@]}"} "$1" --bench --noplot --exact "$2" \
+        --warm-up-time "$warm_up" --measurement-time "$measure" </dev/null >"$logs/run" 2>&1; then
+        cat "$logs/run" >&2
+        die "the bench failed: $2"
+    fi
+    est=$(find "$home" -path '*/new/estimates.json' | head -n 1)
+    [[ -n $est ]] || die "criterion wrote no estimates.json for $2; its output layout may have changed"
+    # `"median":{"confidence_interval":{…},"point_estimate":N,…}`, as criterion serializes it.
+    ns=$(sed -nE 's/.*"median":\{"confidence_interval":\{[^}]*\},"point_estimate":([0-9.eE+-]+).*/\1/p' "$est")
+    [[ -n $ns ]] || die "no median in $est; criterion's estimates format may have changed"
+    printf '%s\n' "$ns"
+}
+
+# Shared by the progress lines and the summary: a time in ns at a readable unit.
+awk_lib='
+    function dur(ns) {
+        if (ns >= 1e9) return sprintf("%.3f s", ns / 1e9)
+        if (ns >= 1e6) return sprintf("%.3f ms", ns / 1e6)
+        if (ns >= 1e3) return sprintf("%.3f us", ns / 1e3)
+        return sprintf("%.0f ns", ns)
+    }
+    function pct(r) { return sprintf("%+.1f%%", (r - 1) * 100) }
+'
 
 target_dir="$PWD/target"
 worktree=$(mktemp -d)
@@ -155,29 +163,115 @@ git worktree add --detach "$worktree" "$commit"
 
 # Build both first, so `taskset` confines only the measured runs, not the compile.
 step "Building both bench binaries"
-(cd "$worktree" && CARGO_TARGET_DIR="$target_dir" cargo bench --bench pipeline --no-run)
-cargo bench --bench pipeline --no-run
+# Cargo hashes a path package by its place in the workspace, not on disk, so the worktree's
+# build lands at the very path the current tree's will overwrite: copy it out first.
+base_bin=$logs/pipeline-base
+cp "$(cd "$worktree" && CARGO_TARGET_DIR="$target_dir" build_bench)" "$base_bin"
+tree_bin=$(build_bench)
 
-step "Benching $ref ($short), $where"
-# `${pin[@]+...}`: bash before 4.4 treats an empty array as unset under `set -u`.
-(cd "$worktree" && CARGO_TARGET_DIR="$target_dir" ${pin[@]+"${pin[@]}"} \
-    cargo bench --bench pipeline -- --noplot "$filter" --save-baseline "$baseline") |
-    tee "$logs/base"
-step "Benching the current tree against $ref, $where"
-${pin[@]+"${pin[@]}"} cargo bench --bench pipeline -- --noplot "$filter" --baseline "$baseline" |
-    tee "$logs/tree"
+# Into a file first: under `pipefail`, a failing binary piped straight into sed would end
+# the script without a word.
+"$tree_bin" --bench --list "$filter" </dev/null >"$logs/list" 2>&1 || {
+    cat "$logs/list" >&2
+    die "the bench binary could not list its cases"
+}
+sed -n 's/: benchmark$//p' "$logs/list" >"$logs/cases"
+cases=$(wc -l <"$logs/cases" | tr -d ' ')
+((cases > 0)) || die "no bench case matches the filter: $filter"
+
+# Time rounds $1 to $2 of every case listed in file $3, both builds per case, back to back.
+run_rounds() {
+    local round i name order side bin ns base_ns tree_ns
+    for ((round = $1; round <= $2; round++)); do
+        i=0
+        while IFS= read -r name; do
+            i=$((i + 1))
+            # Alternate which build goes first, by round and by case, so neither build
+            # systematically runs in the second slot of a pair.
+            if (((round + i) % 2)); then order="base tree"; else order="tree base"; fi
+            for side in $order; do
+                if [[ $side == base ]]; then bin=$base_bin; else bin=$tree_bin; fi
+                ns=$(time_case "$bin" "$name")
+                if [[ $side == base ]]; then base_ns=$ns; else tree_ns=$ns; fi
+                printf '%s %s %s %s\n' "$name" "$round" "$side" "$ns" >>"$results"
+            done
+            awk -v round="$round" -v last="$2" -v name="$name" -v b="$base_ns" -v t="$tree_ns" \
+                "$awk_lib"'BEGIN { printf "round %d/%d  %-38s base %-11s tree %-11s %s\n", round, last, name, dur(b), dur(t), pct(t / b) }'
+        done <"$3"
+    done
+}
+
+# One line per case, in listing order: its name, its round count, the medians of its base
+# and tree times, the median of its rounds' tree/base ratios, and the lowest and highest
+# of those ratios.
+case_stats() {
+    awk '
+        function median(a, n,   i, j, v) {
+            # Insertion sort: n is the round count, a handful.
+            for (i = 2; i <= n; i++) { v = a[i]; for (j = i - 1; j >= 1 && a[j] > v; j--) a[j + 1] = a[j]; a[j + 1] = v }
+            return n % 2 ? a[(n + 1) / 2] : (a[n / 2] + a[n / 2 + 1]) / 2
+        }
+        FNR == NR { order[++cases] = $1; next }
+        { t[$1, $2, $3] = $4; if ($2 + 0 > n[$1]) n[$1] = $2 + 0 }
+        END {
+            for (c = 1; c <= cases; c++) {
+                name = order[c]; k = n[name]
+                for (r = 1; r <= k; r++) {
+                    b[r] = t[name, r, "base"]; tr[r] = t[name, r, "tree"]; q[r] = tr[r] / b[r]
+                    if (r == 1 || q[r] < lo) lo = q[r]
+                    if (r == 1 || q[r] > hi) hi = q[r]
+                }
+                print name, k, median(b, k), median(tr, k), median(q, k), lo, hi
+            }
+        }
+    ' "$logs/cases" "$results"
+}
+
+step "Benching $ref ($short) and the current tree: $cases cases, $rounds rounds, $where"
+results=$logs/results
+run_rounds 1 "$rounds" "$logs/cases"
+
+if ((extra > 0)); then
+    # The first rounds only screen: a case listed in the summary must hold its change
+    # through the extra rounds too.
+    case_stats | awk -v threshold="$threshold" '
+        { screen = 1 + threshold / 100 }
+        $5 >= screen || $5 <= 1 / screen { print $1 }
+    ' >"$logs/recheck"
+    rechecks=$(wc -l <"$logs/recheck" | tr -d ' ')
+    if ((rechecks > 0)); then
+        step "Rechecking the $rechecks cases that moved at least ${threshold}%: $extra more rounds"
+        run_rounds $((rounds + 1)) $((rounds + extra)) "$logs/recheck"
+    fi
+fi
 
 step "Summary"
-summarize "$ref against its previous saved run (same code: anything listed is noise in one of the two):" \
-    "$logs/base"
-summarize "The current tree against $ref:" "$logs/tree" "$logs/base"
+case_stats | awk -v threshold="$threshold" -v ref="$ref" "$awk_lib"'
+    BEGIN {
+        limit = 1 + threshold / 100
+        printf "%-38s %-6s %-11s %-11s %-8s %s\n", "case", "rounds", "base", "tree", "change", "range over rounds"
+    }
+    {
+        name = $1; mq = $5; lo = $6; hi = $7; cases++
+        printf "%-38s %-6s %-11s %-11s %-8s [%s, %s]\n", name, $2, dur($3), dur($4), pct(mq), pct(lo), pct(hi)
+        verdict = lo > 1 && mq >= limit ? "regressed" : hi < 1 && mq <= 1 / limit ? "improved" : ""
+        if (verdict != "")
+            out[++hits] = sprintf("  %-9s  %-38s %s  [%s, %s]", verdict, name, pct(mq), pct(lo), pct(hi))
+    }
+    END {
+        printf "\nThe current tree against %s: %d of %d cases changed\n", ref, hits, cases
+        for (i = 1; i <= hits; i++) print out[i]
+    }
+'
 
-# The threshold and confidence level are config() in benches/pipeline.rs.
 echo
-echo "Times are each run's mean time per iteration. A case is listed only when criterion finds"
-echo "its change statistically significant and the change's whole 95% CI lies outside ±5%"
-echo "(the bench's noise threshold). Smaller changes are not listed; each case's \"change:\""
-echo "line in the full log above shows them."
-echo
-echo "A \"regressed\" line could be anomalous. Re-run the case with EDAMAME_BENCH_FILTER='^bench_name' to confirm it. A wide time CI"
-echo "on either side, or the same case listed in both sections, points to noise."
+echo "Times are the median over the rounds of each run's median time per iteration. A case's"
+echo "change is the median of its rounds' tree/base ratios, and the range is their lowest and"
+echo "highest."
+if ((extra > 0)); then
+    echo "A case that moved at least ${threshold}% after the first $rounds rounds got $extra more."
+fi
+speedup=$(awk -v t="$threshold" 'BEGIN { printf "%.1f", 100 - 100 / (1 + t / 100) }')
+echo "A case is listed only when every one of its rounds moved it the same way and the change"
+echo "is at least ${threshold}% as a ratio (a speedup counts from -${speedup}%). A wide range points to"
+echo "noise; re-run the case alone with EDAMAME_BENCH_FILTER='^group/corpus/size\$' to confirm it."

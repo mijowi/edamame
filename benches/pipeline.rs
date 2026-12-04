@@ -16,6 +16,7 @@
 //! groups are for diagnosing a regression once one shows.  See
 //! docs/dev/releasing.md.
 
+use std::cell::OnceCell;
 use std::time::Duration;
 
 use criterion::measurement::WallTime;
@@ -240,6 +241,13 @@ fn altered_variant(source: &str) -> String {
 }
 
 // ── Benchmarks ─────────────────────────────────────────────────────────────
+//
+// Every case builds its input lazily, in a `OnceCell` filled on the case's first call.
+// Criterion runs every group function whatever the filter and skips only the cases
+// that don't match, so input built ahead of the closures would be built for every case
+// on every run: about 0.3 s per `scripts/bench-compare.sh` run of one case.  A cell
+// rather than building inside the closure, because criterion calls the closure once
+// per sample.
 
 /// A benchmark group with flat sampling.  Criterion's default linear sampling
 /// runs 1 + 2 + … + `sample_size` iterations (55 at size 10) however slow one
@@ -259,8 +267,9 @@ fn bench_full_pipeline(c: &mut Criterion) {
     let mut g = group(c, "full_pipeline");
     for (mix, gen) in MIXES {
         for &size in SIZES {
-            let source = gen(size);
-            g.bench_with_input(BenchmarkId::new(*mix, size), &source, |b, src| {
+            let source = OnceCell::new();
+            g.bench_function(BenchmarkId::new(*mix, size), |b| {
+                let src = source.get_or_init(|| gen(size));
                 b.iter(|| build_doc(black_box(src), &theme));
             });
         }
@@ -274,18 +283,22 @@ fn bench_full_pipeline_memoized(c: &mut Criterion) {
     let mut g = group(c, "full_pipeline_memoized");
     for &(mix, gen) in MIXES {
         for &size in SIZES {
-            let source = gen(size);
-            let altered = altered_variant(&source);
+            let sources = OnceCell::new();
             g.bench_function(BenchmarkId::new(mix, size), |b| {
+                let (source, altered) = sources.get_or_init(|| {
+                    let source = gen(size);
+                    let altered = altered_variant(&source);
+                    (source, altered)
+                });
                 // Warm the cache, then alternate between the two variants:
                 // every build sees exactly one changed block (cache miss)
                 // and reuses rendered lines for everything else.
                 let mut cache = RenderCache::default();
-                let _ = build_doc_cached(&source, &theme, &mut cache);
+                let _ = build_doc_cached(source, &theme, &mut cache);
                 let mut flip = false;
                 b.iter(|| {
                     flip = !flip;
-                    let src = if flip { &altered } else { &source };
+                    let src = if flip { altered } else { source };
                     build_doc_cached(black_box(src), &theme, &mut cache)
                 });
             });
@@ -310,8 +323,9 @@ fn bench_parse_merged(c: &mut Criterion) {
     warm_grammars();
     let mut g = group(c, "parse_merged");
     for ((mix, gen), size) in stage_pairs() {
-        let source = gen(size);
-        g.bench_with_input(BenchmarkId::new(mix, size), &source, |b, src| {
+        let source = OnceCell::new();
+        g.bench_function(BenchmarkId::new(mix, size), |b| {
+            let src = source.get_or_init(|| gen(size));
             b.iter(|| parse_raw_with_ranges(black_box(src)));
         });
     }
@@ -323,9 +337,9 @@ fn bench_render_only(c: &mut Criterion) {
     let theme = Theme::default();
     let mut g = group(c, "render_only");
     for ((mix, gen), size) in stage_pairs() {
-        let source = gen(size);
-        let blocks = parse_raw(&source);
-        g.bench_with_input(BenchmarkId::new(mix, size), &blocks, |b, blocks| {
+        let blocks = OnceCell::new();
+        g.bench_function(BenchmarkId::new(mix, size), |b| {
+            let blocks = blocks.get_or_init(|| parse_raw(&gen(size)));
             // Mirrors `build_doc`'s settings — highlighting included, or
             // the `code` and `mixed` numbers understate the real render
             // and the derived "other" residual goes negative.
@@ -347,12 +361,15 @@ fn bench_visual_cache(c: &mut Criterion) {
     let theme = Theme::default();
     let mut g = group(c, "visual_cache_build");
     for &size in SIZES {
-        let source = mixed(size);
-        let doc = build_doc(&source, &theme);
-        g.bench_with_input(BenchmarkId::new("mixed", size), &doc, |b, doc| {
-            // Cycle three widths so every query misses the 2-entry LRU and
-            // forces a cold prefix-sum rebuild — the terminal-resize cost.
-            let mut i = 0usize;
+        let doc = OnceCell::new();
+        // Cycle three widths so every query misses the 2-entry LRU and forces a
+        // cold prefix-sum rebuild — the terminal-resize cost.  The counter lives
+        // out here, like the input, because criterion calls the closure once per
+        // sample: a cycle restarted each sample would find a one- or two-iteration
+        // sample's widths still cached.
+        let mut i = 0usize;
+        g.bench_function(BenchmarkId::new("mixed", size), |b| {
+            let doc = doc.get_or_init(|| build_doc(&mixed(size), &theme));
             b.iter(|| {
                 let w = [60, 90, 120][i % 3];
                 i += 1;
@@ -370,9 +387,9 @@ fn config() -> Criterion {
         .measurement_time(Duration::from_secs(2))
         // Run-to-run noise on a laptop is several percent, so criterion's 1%
         // default flags most cases as changed; at 5% the "regressed" lines
-        // are the ones worth a second look.  scripts/bench-compare.sh's summary
-        // states this threshold and criterion's default 95% confidence level;
-        // update it if either changes.
+        // are the ones worth a second look.  This applies only to a plain
+        // `cargo bench` run: scripts/bench-compare.sh makes no use of criterion's
+        // verdicts, and it overrides the warm-up and measurement times too.
         .noise_threshold(0.05)
 }
 

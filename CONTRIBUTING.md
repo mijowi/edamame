@@ -74,13 +74,13 @@ Please report vulnerabilities privately rather than in a PR or issue; see [`SECU
 If your PR touches parsing, rendering, editing or layout (`src/markdown`, `src/document`, `src/editor`, `src/ui`), or may significantly impact performance another way, bench it against `develop` and paste the results into the PR. Rebase onto current `develop` first, then run the script. It compares against your local `develop`; in a fork, pass the upstream branch instead (`scripts/bench-compare.sh upstream/develop`).
 
 ```bash
-scripts/bench-compare.sh                        # benches develop, then your tree; prints each case's change, then a summary of what changed
-EDAMAME_BENCH_CORE=N scripts/bench-compare.sh   # Linux, hybrid CPU: pin both runs to performance core N
+scripts/bench-compare.sh                        # benches develop and your tree in alternating rounds; prints each case's change, then a summary of what changed
+EDAMAME_BENCH_CORE=N scripts/bench-compare.sh   # Linux, hybrid CPU: pin the runs to performance core N
 ```
 
-Both builds run back to back in one session, so they share the machine's state; keep it idle while they run. A full run takes several minutes.
+The script times each case with both builds back to back, in several rounds, so a slowdown partway through the run affects both alike; still, keep the machine idle while it runs. A full run takes about 11 minutes on the maintainer's Linux laptop.
 
-Analyze any significant regression, then fix it or justify the cost in the PR. A single "regressed" line is often noise, so re-run that case to confirm it first. [`docs/dev/performance.md`](docs/dev/performance.md#checking-for-regressions) has more on reading the results.
+Analyze any significant regression, then fix it or justify the cost in the PR. A listed case can still be noise, so re-run that case alone to confirm it first. [`docs/dev/performance.md`](docs/dev/performance.md#checking-for-regressions) has more on reading the results.
 
 ## Licensing
 
