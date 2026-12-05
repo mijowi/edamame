@@ -266,7 +266,8 @@ enum SplitOutcome {
 }
 
 /// Populate `hunk.inline` with word-level spans, one line-pair at a time via
-/// [`TextDiff::from_words`].  Lines that don't pair 1:1 across sides are skipped — the line-level
+/// [`TextDiff::from_words`]; adjacent changed words merge across the whitespace between them
+/// (see [`push_inline_span`]).  Lines that don't pair 1:1 across sides are skipped — the line-level
 /// background highlight is signal enough there.
 fn populate_inline_spans(hunk: &mut Hunk, old_index: &LineIndex, new_index: &LineIndex) {
     let old_lines = old_index.slice(hunk.old_lines.clone());
@@ -282,31 +283,46 @@ fn populate_inline_spans(hunk: &mut Hunk, old_index: &LineIndex, new_index: &Lin
         let word_diff = TextDiff::from_words(old_line, new_line);
         let mut old_pos = 0usize;
         let mut new_pos = 0usize;
+        let mut last_old = None;
+        let mut last_new = None;
         for change in word_diff.iter_all_changes() {
             let text = change.value();
             let char_count = text.chars().count();
             match change.tag() {
                 ChangeTag::Equal => {
+                    // An unchanged word ends the run; unchanged whitespace doesn't.
+                    if !text.trim().is_empty() {
+                        last_old = None;
+                        last_new = None;
+                    }
                     old_pos += char_count;
                     new_pos += char_count;
                 }
                 ChangeTag::Delete => {
                     if char_count > 0 {
-                        spans.push(InlineSpan {
-                            side: InlineSide::Old,
-                            line_in_hunk: i,
-                            chars: old_pos..old_pos + char_count,
-                        });
+                        push_inline_span(
+                            &mut spans,
+                            &mut last_old,
+                            InlineSpan {
+                                side: InlineSide::Old,
+                                line_in_hunk: i,
+                                chars: old_pos..old_pos + char_count,
+                            },
+                        );
                     }
                     old_pos += char_count;
                 }
                 ChangeTag::Insert => {
                     if char_count > 0 {
-                        spans.push(InlineSpan {
-                            side: InlineSide::New,
-                            line_in_hunk: i,
-                            chars: new_pos..new_pos + char_count,
-                        });
+                        push_inline_span(
+                            &mut spans,
+                            &mut last_new,
+                            InlineSpan {
+                                side: InlineSide::New,
+                                line_in_hunk: i,
+                                chars: new_pos..new_pos + char_count,
+                            },
+                        );
                     }
                     new_pos += char_count;
                 }
@@ -314,6 +330,22 @@ fn populate_inline_spans(hunk: &mut Hunk, old_index: &LineIndex, new_index: &Lin
         }
     }
     hunk.inline = spans;
+}
+
+/// Push `span`, or extend this side's previous span on the line over it.
+///
+/// `last` indexes this side's previous span in `spans`; the caller clears it when an unchanged
+/// word intervenes, so only whitespace gaps are absorbed and a run of changed words paints as
+/// one highlight, as git's `--word-diff` does, rather than leaving the line's wash between each
+/// word.
+fn push_inline_span(spans: &mut Vec<InlineSpan>, last: &mut Option<usize>, span: InlineSpan) {
+    match *last {
+        Some(idx) => spans[idx].chars.end = span.chars.end,
+        None => {
+            *last = Some(spans.len());
+            spans.push(span);
+        }
+    }
 }
 
 /// Line-start byte offsets, mirroring ropey's line model (N newlines → N+1 lines, with a final
@@ -703,6 +735,69 @@ mod tests {
         assert_eq!(hunks.len(), 1);
         assert_eq!(hunks[0].kind, HunkKind::Replace);
         assert!(!hunks[0].inline.is_empty());
+    }
+
+    /// `(side, chars)` of each inline span, in emission order.
+    fn inline_ranges(hunk: &Hunk) -> Vec<(InlineSide, Range<usize>)> {
+        hunk.inline
+            .iter()
+            .map(|s| (s.side, s.chars.clone()))
+            .collect()
+    }
+
+    #[test]
+    fn adjacent_changed_words_merge_across_the_space_between_them() {
+        let mut a = ids();
+        let hunks = compute_hunks("the quick brown fox\n", "the slow red fox\n", &mut a);
+        assert_eq!(
+            inline_ranges(&hunks[0]),
+            vec![(InlineSide::Old, 4..15), (InlineSide::New, 4..12)],
+        );
+    }
+
+    #[test]
+    fn an_unchanged_word_between_changes_keeps_them_apart() {
+        let mut a = ids();
+        let hunks = compute_hunks("one two three\n", "uno two tres\n", &mut a);
+        assert_eq!(
+            inline_ranges(&hunks[0]),
+            vec![
+                (InlineSide::Old, 0..3),
+                (InlineSide::New, 0..3),
+                (InlineSide::Old, 8..13),
+                (InlineSide::New, 8..12),
+            ],
+        );
+    }
+
+    #[test]
+    fn a_changed_gap_inside_a_run_of_changes_is_absorbed() {
+        let mut a = ids();
+        let hunks = compute_hunks("keep a b keep\n", "keep x  y keep\n", &mut a);
+        assert_eq!(
+            inline_ranges(&hunks[0]),
+            vec![(InlineSide::Old, 5..8), (InlineSide::New, 5..9)],
+        );
+    }
+
+    #[test]
+    fn merged_spans_count_chars_not_bytes() {
+        let mut a = ids();
+        let hunks = compute_hunks("über naïve café\n", "über groß schön café\n", &mut a);
+        assert_eq!(
+            inline_ranges(&hunks[0]),
+            vec![(InlineSide::Old, 5..10), (InlineSide::New, 5..15)],
+        );
+    }
+
+    #[test]
+    fn whitespace_outside_a_run_of_changes_is_not_highlighted() {
+        let mut a = ids();
+        let hunks = compute_hunks("keep a b keep\n", "keep x y keep\n", &mut a);
+        assert_eq!(
+            inline_ranges(&hunks[0]),
+            vec![(InlineSide::Old, 5..8), (InlineSide::New, 5..8)],
+        );
     }
 
     fn hunk_with_old(old_lines: Range<usize>) -> Hunk {

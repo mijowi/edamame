@@ -16,6 +16,7 @@ Contributors: see [docs/dev/releasing.md](docs/dev/releasing.md) for how these n
 
 ### Changed
 
+- Diff review highlights a run of changed words as one block, instead of word by word with gaps at the spaces between them.
 - Math: `\tag{...}` labels are now set as text, as in KaTeX, so `\tag{A}` is upright. Write math in a tag as `\tag{$x^2$}` rather than `\tag{x^2}`.
 
 ### Fixed
