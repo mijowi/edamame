@@ -233,7 +233,10 @@ impl<F: FnMut(BlockKind) -> bool> RangeTracker<F> {
             Event::Start(tag) => {
                 if let Some(kind) = tag_kind(tag) {
                     if self.depth == 0 {
-                        self.block_start = byte_range.start;
+                        self.block_start = match kind {
+                            BlockKind::HtmlBlock => indent_start(source, byte_range.start),
+                            _ => byte_range.start,
+                        };
                         self.open_kept = (self.keep)(kind);
                     }
                     self.depth += 1;
@@ -257,7 +260,8 @@ impl<F: FnMut(BlockKind) -> bool> RangeTracker<F> {
             }
             Event::Html(_) if self.depth == 0 && (self.keep)(BlockKind::HtmlLeaf) => {
                 let end = advance_past_newline(source, byte_range.end);
-                self.ranges.push(byte_range.start..end);
+                self.ranges
+                    .push(indent_start(source, byte_range.start)..end);
             }
             _ => {}
         }
@@ -362,6 +366,32 @@ fn advance_past_newline(source: &str, pos: usize) -> usize {
     }
 }
 
+/// Where the indentation before `pos` begins: the start of `pos`'s line when only spaces and
+/// tabs come between them, else `pos`.
+///
+/// For a top-level HTML block, whose range pulldown-cmark starts past its 1–3 column indent
+/// while keeping the indent in the block's text (a zero-width `Text` of spaces), and which
+/// edamame shows verbatim, indent included.  Columns on a block's first line count from its
+/// range start ([`crate::document::row_map::RawPos`]), so a range starting past the indent left
+/// the displayed indent with no column at all: a click on it landed on the first char past it.
+/// Starting the range at the line start covers everything the block shows.  Other blocks hide
+/// their first line's indent and keep pulldown-cmark's start.
+fn indent_start(source: &str, pos: usize) -> usize {
+    let before = &source.as_bytes()[..pos];
+    let line_start = before
+        .iter()
+        .rposition(|&b| b == b'\n')
+        .map_or(0, |i| i + 1);
+    if before[line_start..]
+        .iter()
+        .all(|&b| b == b' ' || b == b'\t')
+    {
+        line_start
+    } else {
+        pos
+    }
+}
+
 // ─── Tests ───────────────────────────────────────────────────────────────────
 
 #[cfg(test)]
@@ -426,6 +456,16 @@ mod tests {
         assert!(text.contains("first line"), "got: {text:?}");
         assert!(text.contains("continuation line"), "got: {text:?}");
         assert!(!text.contains("After."), "should not absorb the next block");
+    }
+
+    /// An indented top-level HTML block shows its indent, so its range covers it; a paragraph
+    /// hides its indent and keeps pulldown-cmark's start, past it.
+    #[test]
+    fn an_indented_html_blocks_range_starts_at_its_line() {
+        let src = "x\n\n  <div>\n  y\n  </div>\n\n  z\n";
+        let ranges = top_level_block_ranges(src);
+        assert_eq!(ranges[1].start, src.find("  <div>").unwrap());
+        assert_eq!(&src[ranges[2].clone()], "z\n");
     }
 
     /// A metadata block's range must cover both delimiter lines and the trailing newline, or

@@ -575,6 +575,9 @@ const FIXTURES: [&str; 3] = ["general.md", "syntax.md", "row_provenance.md"];
 
 /// The sources of the behavioral tests the row-provenance work was written against.
 const CORPUS: &[&str] = &[
+    // An indented top-level HTML block shows its indent, which a click must land on.
+    "  <div>\n  x\n </div>\n",
+    "```\n\n- <details>\n\n  ```a\n  ```\n\n  </details>\n\n[r]: /u\n",
     "a | b\n--|--\n1 | 2\n",
     "| a | b | c |\n|---|---|---|\n1 | 2 |\n| 1 | 2 | 3 | 4 |\n",
     "> x\n>\n> a | b\n> --|--\n> 1 | 2 |\n",
