@@ -3,9 +3,12 @@
 //! helper [`App::load_file_into_editor`], and the [`App::follow_link`]
 //! dispatcher.
 
+use std::fs::File;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use anyhow::Result;
+use image::ImageFormat;
 
 use crate::app::flash::MessageKind;
 use crate::app::modal;
@@ -85,6 +88,40 @@ pub(super) fn is_markdown_path(path: &Path) -> bool {
         .unwrap_or(false)
 }
 
+/// The raster formats a local link opens without a confirmation.  SVG is left out: it often
+/// opens in a browser, which runs its scripts.
+const IMAGE_FORMATS_OPENED_WITHOUT_ASKING: [ImageFormat; 5] = [
+    ImageFormat::Png,
+    ImageFormat::Jpeg,
+    ImageFormat::Gif,
+    ImageFormat::WebP,
+    ImageFormat::Bmp,
+];
+
+/// Whether a local non-Markdown file may go to the OS opener with no confirmation (issue
+/// #120): it is a regular file whose extension and leading bytes both name a raster image.
+/// The extension is what picks the application on Windows and macOS; the bytes are what a
+/// Linux opener may sniff instead, so an executable named `x.png` asks.  The regular-file
+/// check comes first so a FIFO named `x.png` can't block the read.
+fn local_file_opens_without_asking(path: &Path) -> bool {
+    let is_listed = |format: ImageFormat| IMAGE_FORMATS_OPENED_WITHOUT_ASKING.contains(&format);
+    let named_as_image = ImageFormat::from_path(path).is_ok_and(is_listed);
+    named_as_image
+        && std::fs::metadata(path).is_ok_and(|meta| meta.is_file())
+        && leading_bytes(path).is_some_and(|head| image::guess_format(&head).is_ok_and(is_listed))
+}
+
+/// The first bytes of `path`: enough for `image::guess_format` to tell every listed format.
+fn leading_bytes(path: &Path) -> Option<Vec<u8>> {
+    let mut head = Vec::with_capacity(16);
+    File::open(path)
+        .ok()?
+        .take(16)
+        .read_to_end(&mut head)
+        .ok()?;
+    Some(head)
+}
+
 /// `path` relative to `base_dir` (the current document's folder) when it lies
 /// inside it, so a message names a link target as written rather than its
 /// resolution; otherwise `path` whole.
@@ -151,8 +188,7 @@ impl App {
         match target {
             // Confirmed first: an unlisted scheme or `mailto:` field (issue #120).
             LinkTarget::Url(url) if !url_opens_without_asking(&url) => {
-                self.modal_stack
-                    .push(Box::new(modal::OpenUrlConfirmModal::new(url)));
+                self.confirm_open(modal::ConfirmTarget::Url(url));
             }
             LinkTarget::Url(url) => {
                 self.spawn_open_worker(url);
@@ -213,14 +249,18 @@ impl App {
                     } else {
                         let _ = self.navigate_to_file_at(path, fragment, doc_height, doc_width);
                     }
+                } else if local_file_opens_without_asking(&path) {
+                    self.spawn_open_worker(path);
                 } else {
-                    // Non-Markdown: defer to the OS handler, via the same
-                    // worker path as remote URLs.
-                    let url = path.to_string_lossy().into_owned();
-                    self.spawn_open_worker(url);
+                    self.confirm_open(modal::ConfirmTarget::File(path));
                 }
             }
         }
+    }
+
+    fn confirm_open(&mut self, target: modal::ConfirmTarget) {
+        self.modal_stack
+            .push(Box::new(modal::OpenLinkConfirmModal::new(target)));
     }
 
     /// Expand any collapsed `<details>` sections hiding the heading `fragment` names in the
@@ -1102,9 +1142,56 @@ mod tests {
         let shown = app
             .modal_stack
             .top_mut()
-            .and_then(|m| m.as_any().downcast_ref::<modal::OpenUrlConfirmModal>())
-            .map(|m| m.url().to_owned());
-        assert_eq!(shown.as_deref(), Some("smb://host/share"));
+            .and_then(|m| m.as_any().downcast_ref::<modal::OpenLinkConfirmModal>())
+            .map(|m| m.target().clone());
+        assert_eq!(
+            shown,
+            Some(modal::ConfirmTarget::Url("smb://host/share".to_owned()))
+        );
+    }
+
+    /// Issue #120: a local file that isn't Markdown asks first unless both its name and its
+    /// bytes say it is a raster image, so an executable can't pass as one by its name.
+    #[test]
+    fn a_local_file_asks_before_opening_unless_it_is_an_image() {
+        const PNG_HEAD: &[u8] = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR";
+        let dir = tempfile::tempdir().expect("temp dir");
+        let write = |name: &str, bytes: &[u8]| {
+            let path = dir.path().join(name);
+            std::fs::write(&path, bytes).expect("write");
+            path
+        };
+        let photo = write("photo.PNG", PNG_HEAD);
+        let script = write("run.sh", b"#!/bin/sh\n");
+        let disguised = write("run.png", b"#!/bin/sh\n");
+        let svg = write("pic.svg", b"<svg xmlns='http://www.w3.org/2000/svg'/>");
+        let folder = dir.path().join("folder.png");
+        std::fs::create_dir(&folder).expect("dir");
+
+        let mut app = app_with_buffer("Link here.\n", 0);
+        let before = app.modal_stack.len();
+        app.follow_link(LinkTarget::parse(&photo.to_string_lossy(), None), H, W);
+        assert_eq!(
+            app.modal_stack.len(),
+            before,
+            "an image opens without asking"
+        );
+
+        for path in [script, disguised, svg, folder] {
+            app.follow_link(LinkTarget::parse(&path.to_string_lossy(), None), H, W);
+            let shown = app
+                .modal_stack
+                .top_mut()
+                .and_then(|m| m.as_any().downcast_ref::<modal::OpenLinkConfirmModal>())
+                .map(|m| m.target().clone());
+            assert_eq!(
+                shown,
+                Some(modal::ConfirmTarget::File(path.clone())),
+                "{}",
+                path.display()
+            );
+            app.modal_stack.pop();
+        }
     }
 
     /// An extensionless link to a Markdown file went to the OS opener, whose

@@ -456,7 +456,7 @@ impl App {
             }
             Action::OpenConfigFolder => {
                 if let Some(dir) = Config::config_dir() {
-                    self.spawn_open_worker(dir.display().to_string());
+                    self.spawn_open_worker(dir);
                 } else {
                     self.notify("No config directory available", ModalKind::Error);
                 }
@@ -1192,7 +1192,7 @@ impl App {
             }
             Action::OpenConfigFolder => {
                 if let Some(dir) = Config::config_dir() {
-                    self.spawn_open_worker(dir.display().to_string());
+                    self.spawn_open_worker(dir);
                 }
             }
             // Everything else passed `diff_safe_action` but needs no specific arm here.

@@ -158,13 +158,13 @@ impl ExportModal {
             }
             ExportResponse::OpenResult => {
                 if let Some(path) = &self.state.result_path {
-                    app.spawn_open_worker(path.display().to_string());
+                    app.spawn_open_worker(path);
                 }
                 ModalOutcome::Continue
             }
             ExportResponse::OpenFolder => {
                 if let Some(dir) = self.state.result_path.as_deref().and_then(Path::parent) {
-                    app.spawn_open_worker(dir.display().to_string());
+                    app.spawn_open_worker(dir);
                 }
                 ModalOutcome::Continue
             }

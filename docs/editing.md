@@ -199,7 +199,8 @@ What happens depends on the target:
 | Any other scheme (`vscode://…`, `smb://…`, …), or a `mailto:` link that sets more than recipients, subject and body | Asks first, showing the full link, then opens in whichever application handles that scheme |
 | Another `.md` file | Opens in edamame |
 | Another `.md` file with `#heading` | Opens in edamame, scrolled to that heading |
-| Any other local file | Handed to the OS |
+| A local image (PNG, JPEG, GIF, WebP, BMP) | Opens in your default application |
+| Any other local file | Asks first, showing the full path, then hands it to the OS |
 | `#heading` | Jumps within the document |
 | `[^note]` | Jumps to the footnote |
 
@@ -209,7 +210,7 @@ A heading is named by its GitHub-style slug: lowercase, punctuation and symbols 
 
 `Alt-←` / `Alt-→` move back and forward through everywhere you've been — across files and within a document. Leaving a modified file prompts first.
 
-> Web, mail and Markdown links open without asking, and so does any other local file, which your OS may *run* rather than display. See [security.md](security.md).
+> Links that could run something ask first. See [security.md](security.md#links-that-could-run-something-ask-first).
 
 ---
 

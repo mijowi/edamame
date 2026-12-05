@@ -51,7 +51,7 @@ impl ExportSuccessModal {
             }
             ModalResponse::ButtonPressed(2) => ModalOutcome::CloseAnd(Box::new(|app| {
                 if let Some(dir) = Config::config_dir() {
-                    app.spawn_open_worker(dir.display().to_string());
+                    app.spawn_open_worker(dir);
                 } else {
                     app.notify("No config directory available", ModalKind::Error);
                 }

@@ -24,11 +24,12 @@ Contributors: see [docs/dev/releasing.md](docs/dev/releasing.md) for how these n
 - Math: automatic equation numbers of two or more digits now show every digit, `(10)` instead of `(1)`.
 - An external change to the open file is no longer missed when the operating system drops file-change events under heavy filesystem activity.
 - A pasted image whose file name contains `&`, ends in a space, or has a `\` before punctuation is now linked to the right file.
+- On Linux, links to files and the buttons that open the config folder or an export now work when the file or folder name contains bytes that aren't valid text (UTF-8).
 
 ### Security
 
 - edamame no longer opens a link or loads an image naming a file on another computer, such as `//server/share/notes.md`. On Windows, doing so offered that server your sign-in credentials.
-- Following a link that opens another app, such as `vscode://` or `smb://`, now asks first and shows the full link. Other web (`http:`, `https:`) and `mailto:` links open directly as before.
+- Following a link that opens another app, such as `vscode://` or `smb://`, or a local file that isn't Markdown or an image, now asks first and shows the full link. Other web (`http:`, `https:`) and `mailto:` links open directly as before.
 
 ## [0.1.8] - 2026-11-19
 

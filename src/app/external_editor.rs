@@ -3,6 +3,7 @@
 //! [`App::run_external_editor`] owns the suspend/resume window; the entry points for
 //! `config.toml`, the current buffer, and a theme file wrap it with their own save/reload.
 
+use std::ffi::OsString;
 use std::io::Stdout;
 use std::path::Path;
 use std::sync::atomic::Ordering;
@@ -229,7 +230,7 @@ impl App {
             });
 
         let Some(editor) = editor else {
-            self.spawn_open_worker(path.display().to_string());
+            self.spawn_open_worker(path);
             self.flash("Opening with system default", MessageKind::Info);
             return ExternalEditorOutcome::OsHandler;
         };
@@ -298,11 +299,13 @@ impl App {
     }
 
     /// Call `open::that` on a worker thread (xdg-open can take hundreds of ms) and report the
-    /// outcome via `AppEvent::LinkOpenResult`.
-    pub(super) fn spawn_open_worker(&self, target: String) {
+    /// outcome via `AppEvent::LinkOpenResult`.  An `OsString` so a path reaches the opener
+    /// byte for byte: a lossy conversion would turn a non-UTF-8 file name into another path.
+    pub(super) fn spawn_open_worker(&self, target: impl Into<OsString>) {
         let Some(tx) = self.app_tx.clone() else {
             return;
         };
+        let target = target.into();
         std::thread::spawn(move || {
             let result = open::that(&target).map_err(|e| e.to_string());
             let _ = tx.send(AppEvent::LinkOpenResult(result));
