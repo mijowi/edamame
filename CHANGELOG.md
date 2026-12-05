@@ -8,6 +8,8 @@ Contributors: see [docs/dev/releasing.md](docs/dev/releasing.md) for how these n
 
 ## [Unreleased]
 
+## [0.1.9] - 2026-12-05
+
 ### Added
 
 - Collapsible `<details>` sections. A section expands or collapses with a click on the summary or closing `▴`, or `Ctrl-Space` while inside. Sections start collapsed unless they have the `open` attribute. **Expand/collapse all sections** added to the command palette.
@@ -234,7 +236,8 @@ Updated dependencies to include these fixes:
 
 First public release.
 
-[Unreleased]: https://github.com/mijowi/edamame/compare/v0.1.8...HEAD
+[Unreleased]: https://github.com/mijowi/edamame/compare/v0.1.9...HEAD
+[0.1.9]: https://github.com/mijowi/edamame/compare/v0.1.8...v0.1.9
 [0.1.8]: https://github.com/mijowi/edamame/compare/v0.1.7...v0.1.8
 [0.1.7]: https://github.com/mijowi/edamame/compare/v0.1.6...v0.1.7
 [0.1.6]: https://github.com/mijowi/edamame/compare/v0.1.5...v0.1.6
