@@ -15,6 +15,7 @@ pub mod export_theme_modal;
 pub mod gutter;
 pub mod image_view;
 pub mod insert_table_modal;
+pub mod invisible;
 pub mod keybinds_overlay;
 pub mod line_render;
 pub mod link_view;

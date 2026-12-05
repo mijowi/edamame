@@ -144,9 +144,10 @@ src/
                     #   diff_quit_confirm, diff_resolve_confirm, dirty_guard,
                     #   export_success, export_theme, images_enabled, insert_table,
                     #   keybinds, line_ending, markdown_cheat_sheet, notice,
-                    #   overwrite_confirm, paste_image, post_upgrade, quit_confirm,
-                    #   remote_image, save_as, settings, terminal_capabilities,
-                    #   theme_picker, tips_index, update, welcome, width_injection
+                    #   open_url_confirm, overwrite_confirm, paste_image, post_upgrade,
+                    #   quit_confirm, remote_image, save_as, settings,
+                    #   terminal_capabilities, theme_picker, tips_index, update, welcome,
+                    #   width_injection
 
   cli.rs / cli/
     args.rs         # Invocation / RunOpts / CliError; hand-rolled OsString flag parser
@@ -310,6 +311,8 @@ src/
     preview.rs, raw_view.rs, rendered_view.rs (+ rendered_view/{paint,
                         #   raw_text}.rs)         # the three editor sub-views
     export_theme_modal.rs, insert_table_modal.rs, save_copy_modal.rs  # text inputs
+    invisible.rs        # is_invisible_formatting: characters that hide or reorder
+                        #   untrusted text
     keybinds_overlay.rs (+ /categories.rs), settings_overlay.rs (+ /rows.rs)
     modal.rs, modal_row.rs   # ModalView + ModalState (scrollable button modal)
     modal_links.rs      # inline modal-body hyperlinks: ModalLink / ModalLinkTarget,

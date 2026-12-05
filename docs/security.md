@@ -46,11 +46,15 @@ A custom format always embeds because its converter (weasyprint, pandoc, …) wo
 
 Once a day at startup, edamame asks GitHub whether a newer version exists. The request URL is fixed — nothing in a document or your configuration can change it — and it carries only edamame's version number: no account, no usage data, nothing from your documents. Nothing is downloaded or installed. You can turn this off on the welcome screen or in Settings.
 
+### Links to other apps ask first
+
+A link whose address starts with anything other than `http:`, `https:` or `mailto:` opens in whichever app has claimed that kind of link: `vscode://` in your editor, `smb://` in a file manager that connects to a network share, or an app that runs with whatever the link tells it. Link text can hide where a link really goes, so edamame shows you the full link, with the part that decides which app opens it highlighted, and opens it only if you choose **Open**. A `mailto:` link asks too when it sets anything beyond the recipients, subject and body, since some mail clients will attach a file from your computer that the link names.
+
 ## What to be careful about
 
-### Links open without asking
+### Links to local files open without asking
 
-Following a link hands its target straight to your operating system. For web pages that means your browser, but a link can also point at another app (such as a `vscode://` link) or at a local file — and depending on your system, opening a file may *run* it rather than display it. A document that arrives bundled with other files could link to one of them.
+Following a link to a file that isn't Markdown hands it straight to your operating system, and depending on your system, opening a file may *run* it rather than display it. A document that arrives bundled with other files could link to one of them.
 
 Before following a link in a document you don't trust, check where it points.
 

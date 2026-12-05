@@ -17,6 +17,7 @@
 //! remote text and the modal's layout cannot be perturbed by a pathological body.
 
 use super::status::ReleaseInfo;
+use crate::ui::invisible::is_invisible_formatting;
 
 /// Heading cargo-dist emits after the changelog section; everything below it is
 /// machine-generated install boilerplate, not release notes.
@@ -177,22 +178,6 @@ fn take_hex4(chars: &mut std::str::Chars<'_>) -> Option<u16> {
         value = value * 16 + chars.next()?.to_digit(16)?;
     }
     u16::try_from(value).ok()
-}
-
-/// Characters that paint no glyph but change how the text around them reads.
-///
-/// They are `Cf`, not `Cc`, so `char::is_control` misses them and a release body could
-/// otherwise reverse or hide part of a line in the modal.
-fn is_invisible_formatting(c: char) -> bool {
-    matches!(c,
-        '\u{00AD}'                 // soft hyphen
-        | '\u{061C}'               // Arabic letter mark
-        | '\u{200B}'..='\u{200F}'  // zero-width space/joiners, LRM/RLM
-        | '\u{202A}'..='\u{202E}'  // bidi embeddings and overrides
-        | '\u{2060}'..='\u{2064}'  // word joiner, invisible operators
-        | '\u{2066}'..='\u{2069}'  // bidi isolates
-        | '\u{FEFF}'               // BOM / zero-width no-break space
-    )
 }
 
 /// Bound raw release notes for display: cut at the install boilerplate, drop control

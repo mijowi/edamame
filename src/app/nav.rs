@@ -12,7 +12,7 @@ use crate::app::modal;
 use crate::config::cursor_key;
 use crate::docs::DocId;
 use crate::document::Buffer;
-use crate::editor::link::LinkTarget;
+use crate::editor::link::{url_opens_without_asking, LinkTarget};
 use crate::editor::{mouse_ops, EditorState, Mode};
 use crate::ui::{EditorViewState, ModalKind};
 
@@ -149,6 +149,11 @@ impl App {
     /// the top.
     pub(super) fn follow_link(&mut self, target: LinkTarget, doc_height: usize, doc_width: usize) {
         match target {
+            // Confirmed first: an unlisted scheme or `mailto:` field (issue #120).
+            LinkTarget::Url(url) if !url_opens_without_asking(&url) => {
+                self.modal_stack
+                    .push(Box::new(modal::OpenUrlConfirmModal::new(url)));
+            }
             LinkTarget::Url(url) => {
                 self.spawn_open_worker(url);
             }
@@ -1079,6 +1084,27 @@ mod tests {
             top_notice(&mut app).as_deref(),
             Some("Not opened: //server/share/a.md is a network or device path")
         );
+    }
+
+    /// Issue #120: a scheme outside the allowlist is confirmed, showing the URL, before the
+    /// OS opener sees it; a web or mail link opens directly.
+    #[test]
+    fn a_link_with_an_unlisted_scheme_asks_before_opening() {
+        let mut app = app_with_buffer("Link here.\n", 0);
+        let before = app.modal_stack.len();
+        // A test `App` has no event channel, so `spawn_open_worker` launches nothing.
+        for url in ["https://example.com", "mailto:a@b.c"] {
+            app.follow_link(LinkTarget::parse(url, None), H, W);
+            assert_eq!(app.modal_stack.len(), before, "{url} opens without asking");
+        }
+
+        app.follow_link(LinkTarget::parse("smb://host/share", None), H, W);
+        let shown = app
+            .modal_stack
+            .top_mut()
+            .and_then(|m| m.as_any().downcast_ref::<modal::OpenUrlConfirmModal>())
+            .map(|m| m.url().to_owned());
+        assert_eq!(shown.as_deref(), Some("smb://host/share"));
     }
 
     /// An extensionless link to a Markdown file went to the OS opener, whose

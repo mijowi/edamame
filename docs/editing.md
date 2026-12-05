@@ -195,7 +195,8 @@ What happens depends on the target:
 
 | Target | Result |
 | --- | --- |
-| `https://…`, `mailto:…` | Opens in your default application |
+| `http://…`, `https://…`, `mailto:…` | Opens in your default application |
+| Any other scheme (`vscode://…`, `smb://…`, …), or a `mailto:` link that sets more than recipients, subject and body | Asks first, showing the full link, then opens in whichever application handles that scheme |
 | Another `.md` file | Opens in edamame |
 | Another `.md` file with `#heading` | Opens in edamame, scrolled to that heading |
 | Any other local file | Handed to the OS |
@@ -208,7 +209,7 @@ A heading is named by its GitHub-style slug: lowercase, punctuation and symbols 
 
 `Alt-←` / `Alt-→` move back and forward through everywhere you've been — across files and within a document. Leaving a modified file prompts first.
 
-> edamame opens links without asking for confirmation. That's expected, but it means a link in a document you didn't write can hand an arbitrary target to your OS. See [security.md](security.md).
+> Web, mail and Markdown links open without asking, and so does any other local file, which your OS may *run* rather than display. See [security.md](security.md).
 
 ---
 

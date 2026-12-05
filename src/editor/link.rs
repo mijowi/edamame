@@ -68,6 +68,57 @@ impl LinkTarget {
     }
 }
 
+/// The URL schemes a link may open with no confirmation (issue #120).  Why this is an
+/// allowlist is in `docs/dev/security-invariants.md`.
+pub const SCHEMES_OPENED_WITHOUT_ASKING: [&str; 3] = ["http", "https", "mailto"];
+
+/// The `mailto:` header fields (RFC 6068) a link may set with no confirmation.  Any other
+/// field asks: mail clients have honored `attach=` / `attachment=` by attaching a local file
+/// to the draft.
+const MAILTO_FIELDS_SET_WITHOUT_ASKING: [&str; 5] = ["to", "cc", "bcc", "subject", "body"];
+
+/// The scheme of `url`, without its `:`; `None` when it has none ([`has_url_scheme`]).
+///
+/// [`has_url_scheme`]: crate::image::local_path::has_url_scheme
+pub fn url_scheme(url: &str) -> Option<&str> {
+    let (scheme, _) = url.split_once(':')?;
+    crate::image::local_path::has_url_scheme(url).then_some(scheme)
+}
+
+/// Whether a [`LinkTarget::Url`] may be followed without a confirmation: its scheme is one of
+/// [`SCHEMES_OPENED_WITHOUT_ASKING`], its case ignored as RFC 3986 says it is, and a `mailto:`
+/// link sets only [`MAILTO_FIELDS_SET_WITHOUT_ASKING`].
+pub fn url_opens_without_asking(url: &str) -> bool {
+    let Some(scheme) = url_scheme(url) else {
+        return false;
+    };
+    let listed = SCHEMES_OPENED_WITHOUT_ASKING
+        .iter()
+        .any(|allowed| scheme.eq_ignore_ascii_case(allowed));
+    listed
+        && (!scheme.eq_ignore_ascii_case("mailto")
+            || mailto_sets_only_plain_fields(&url[scheme.len() + 1..]))
+}
+
+/// Whether every header field in `rest`, a `mailto:` URL after its scheme, is one of
+/// [`MAILTO_FIELDS_SET_WITHOUT_ASKING`].  Read loosely on purpose, so a client that splits
+/// fields differently can't find one this missed: `;` and a second `?` separate fields too, a
+/// `#` ends nothing, and a percent-encoded name matches no allowed one.
+fn mailto_sets_only_plain_fields(rest: &str) -> bool {
+    let Some((_, query)) = rest.split_once('?') else {
+        return true;
+    };
+    query
+        .split(['&', ';', '?'])
+        .filter(|field| !field.is_empty())
+        .all(|field| {
+            let name = field.split_once('=').map_or(field, |(name, _)| name);
+            MAILTO_FIELDS_SET_WITHOUT_ASKING
+                .iter()
+                .any(|allowed| name.eq_ignore_ascii_case(allowed))
+        })
+}
+
 // ─── Tests ───────────────────────────────────────────────────────────────────
 
 #[cfg(test)]
@@ -283,5 +334,57 @@ mod tests {
             LinkTarget::parse("https://example.com/p#frag", None),
             LinkTarget::Url("https://example.com/p#frag".to_owned())
         );
+    }
+
+    /// Issue #120: only a browser's or a mail client's schemes skip the confirmation, whatever
+    /// their case; every other scheme asks.
+    #[test]
+    fn only_web_and_mail_links_open_without_asking() {
+        for url in [
+            "https://x",
+            "http://x",
+            "HTTPS://x",
+            "mailto:a@b.c",
+            "MailTo:a@b.c",
+            "mailto:a@b.c?Subject=hi&body=x%26y&cc=c@d.e",
+            "mailto:?to=a@b.c",
+        ] {
+            assert!(url_opens_without_asking(url), "{url}");
+        }
+        for url in [
+            "smb://host/share",
+            "search-ms:query=x&crumb=location:\\\\host\\x",
+            "ms-msdt:/id",
+            "vscode://file/x",
+            "tel:123",
+            "javascript:alert(1)",
+            "https+evil://x",
+        ] {
+            assert!(!url_opens_without_asking(url), "{url}");
+        }
+    }
+
+    /// A mail client may attach a local file a `mailto:` link names, so any header field
+    /// outside the plain ones asks, however the client might split or spell it.
+    #[test]
+    fn a_mailto_link_setting_another_field_asks() {
+        for url in [
+            "mailto:a@b.c?attach=/home/u/.ssh/id_rsa",
+            "mailto:a@b.c?subject=hi&ATTACHMENT=~/.ssh/id_rsa",
+            "mailto:a@b.c?subject=hi;attach=x",
+            "mailto:a@b.c?subject=hi?attach=x",
+            "mailto:a@b.c?subject=hi#&attach=x",
+            "mailto:a@b.c?%61ttach=x",
+            "mailto:a@b.c?attach",
+        ] {
+            assert!(!url_opens_without_asking(url), "{url}");
+        }
+    }
+
+    #[test]
+    fn url_scheme_is_the_text_before_the_colon_of_a_real_scheme() {
+        assert_eq!(url_scheme("Smb://host"), Some("Smb"));
+        assert_eq!(url_scheme("C:/x"), None, "a drive letter is no scheme");
+        assert_eq!(url_scheme("no scheme"), None);
     }
 }

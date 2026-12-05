@@ -28,6 +28,7 @@ Contributors: see [docs/dev/releasing.md](docs/dev/releasing.md) for how these n
 ### Security
 
 - edamame no longer opens a link or loads an image naming a file on another computer, such as `//server/share/notes.md`. On Windows, doing so offered that server your sign-in credentials.
+- Following a link that opens another app, such as `vscode://` or `smb://`, now asks first and shows the full link. Other web (`http:`, `https:`) and `mailto:` links open directly as before.
 
 ## [0.1.8] - 2026-11-19
 
