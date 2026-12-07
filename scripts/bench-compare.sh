@@ -4,8 +4,8 @@
 #   scripts/bench-compare.sh            # compare against develop (for a pull request)
 #   scripts/bench-compare.sh v0.1.6     # compare against any commit, branch or tag
 #
-# The base is checked out into a temporary worktree and built into this checkout's
-# target/, so both builds share a toolchain and the dependency builds.  The current tree
+# The base is checked out into a temporary worktree and built into target/bench-base, which
+# later runs reuse; the first run builds every dependency there.  The current tree
 # includes uncommitted changes.  Each case is then timed in rounds: base and tree back to
 # back, the order swapped from one pair to the next, so a slowdown partway through the
 # run (heat, a background job) lands on both builds alike instead of on whichever ran
@@ -25,9 +25,10 @@
 #   EDAMAME_BENCH_THRESHOLD=P  the smallest change, in percent, that counts (default 5;
 #                              a ratio, so 5 counts a speedup from -4.8%)
 #
-# Refuses when the bench harness differs between the two, since the runs would time
-# different things; changes to whole-line comments under benches/ don't count.  See
-# docs/dev/performance.md for how to read the results.
+# Both builds use the current tree's benches/, so they time the same things: when the
+# base's differs, the worktree gets a copy, and the output says so.  Refuses when that copy
+# doesn't build against the base, or when the criterion dependency or a [[bench]] entry
+# differs.  See docs/dev/performance.md for how to read the results.
 # Runs on bash 3.2 (macOS's /bin/bash) and later, and needs git 2.30 or later.
 
 set -euo pipefail
@@ -78,10 +79,10 @@ if up=$(git rev-parse --verify --quiet "$ref@{upstream}^{commit}") && [[ $up != 
     echo "warning: $ref is behind its upstream; update it (git fetch, then fast-forward), or pass the upstream ref instead." >&2
 fi
 
-# What defines the bench harness: everything under benches/, the `[[bench]]` tables and
+# The part of the bench harness that isn't copied onto the base: the `[[bench]]` tables and
 # the `criterion` dependency line in Cargo.toml, and the criterion version Cargo.lock
 # resolves.  Reads revision $1, or the working tree when $1 is empty.
-bench_harness() {
+bench_manifest() {
     local toml lock
     if [[ -n $1 ]]; then
         toml=$(git show "$1:Cargo.toml") && lock=$(git show "$1:Cargo.lock") || return 1
@@ -92,15 +93,17 @@ bench_harness() {
     awk '$0 == "name = \"criterion\"" { getline; print }' <<<"$lock"
 }
 
+# The rest of the harness, benches/, is copied onto the base below when it differs.
 # `-I` ignores hunks whose changed lines are all `//` comments (git 2.30+), so a comment
-# edit doesn't block comparisons against older refs; a trailing comment on a code line still
-# counts.  `git diff` skips untracked files, so a new one under benches/ is checked separately.
+# edit alone doesn't count; a trailing comment on a code line does.  `git diff` skips
+# untracked files, so a new one under benches/ is checked separately.
+harness_note=
 if ! git diff --quiet -I'^[[:space:]]*//' "$commit" -- benches/ ||
     [[ -n $(git ls-files --others --exclude-standard -- benches/) ]]; then
-    die "benches/ differs from $ref; the comparison would be meaningless"
+    harness_note="benches/ differs from $ref, so both builds use the current tree's"
 fi
-old_harness=$(bench_harness "$commit") || die "cannot read Cargo.toml / Cargo.lock at $ref"
-[[ $old_harness == "$(bench_harness '')" ]] ||
+old_manifest=$(bench_manifest "$commit") || die "cannot read Cargo.toml / Cargo.lock at $ref"
+[[ $old_manifest == "$(bench_manifest '')" ]] ||
     die "the criterion dependency or a [[bench]] entry differs from $ref; the comparison would be meaningless"
 
 pin=()
@@ -114,13 +117,14 @@ if [[ -n $core ]]; then
     fi
 fi
 
-# Build the pipeline bench in the current directory and print its binary's path.  Running
-# the binary directly, rather than through `cargo bench`, keeps cargo's own start-up out of
-# every run and gives both builds an exact path.
+# Build the pipeline bench in the current directory and print its binary's path; $1, if
+# given, is added to the error when the build fails.  Running the binary directly, rather
+# than through `cargo bench`, keeps cargo's own start-up out of every run and gives both
+# builds an exact path.
 build_bench() {
     local exe
     cargo bench --bench pipeline --no-run --message-format=json-render-diagnostics \
-        >"$logs/build" || die "the bench failed to build in $PWD"
+        >"$logs/build" || die "the bench failed to build in $PWD${1:+; $1}"
     exe=$(grep -F '"kind":["bench"],"crate_types":["bin"],"name":"pipeline"' "$logs/build" |
         sed -n 's/.*"executable":"\([^"]*\)".*/\1/p' | tail -n 1)
     [[ -n $exe && -x $exe ]] || die "found no pipeline bench binary in cargo's build output; its JSON format may have changed"
@@ -161,19 +165,27 @@ awk_lib='
     function pct(r) { return sprintf("%+.1f%%", (r - 1) * 100) }
 '
 
-target_dir="$PWD/target"
+# Not the tree's own target directory: Cargo hashes a path package by its place in the
+# workspace, not on disk, and judges freshness by mtime.  Sharing one, the tree's older
+# files would look already built, and Cargo would hand back the base's binary as the tree's.
+base_target=$PWD/target/bench-base
 worktree=$(mktemp -d)
 logs=$(mktemp -d)
 trap 'clear_status; git worktree remove --force "$worktree" 2>/dev/null || true; rm -rf "$worktree" "$logs"' EXIT
 step "Checking out $ref ($short) into a temporary worktree"
 git worktree add --detach "$worktree" "$commit"
+build_hint=
+if [[ -n $harness_note ]]; then
+    echo "note: $harness_note"
+    build_hint="it was built with the current tree's benches/, which may use something $ref doesn't have"
+    # Removed first, so a file deleted since the base doesn't stay behind.
+    rm -rf "$worktree/benches"
+    cp -R benches "$worktree/benches"
+fi
 
 # Build both first, so `taskset` confines only the measured runs, not the compile.
 step "Building both bench binaries"
-# Cargo hashes a path package by its place in the workspace, not on disk, so the worktree's
-# build lands at the very path the current tree's will overwrite: copy it out first.
-base_bin=$logs/pipeline-base
-cp "$(cd "$worktree" && CARGO_TARGET_DIR="$target_dir" build_bench)" "$base_bin"
+base_bin=$(cd "$worktree" && CARGO_TARGET_DIR="$base_target" build_bench "$build_hint")
 tree_bin=$(build_bench)
 
 # Into a file first: under `pipefail`, a failing binary piped straight into sed would end
@@ -299,6 +311,8 @@ case_stats | awk -v threshold="$threshold" -v ref="$ref" "$awk_lib"'
 '
 
 echo
+# Repeated here so that pasted results carry it.
+if [[ -n $harness_note ]]; then echo "Note: $harness_note."; fi
 echo "Times are the median over the rounds of each run's median time per iteration. A case's"
 echo "change is the median of its rounds' tree/base ratios, and the range is their lowest and"
 echo "highest."
