@@ -76,6 +76,11 @@ require_clean() {
     is_clean || die "working tree is not clean"
 }
 
+require_cargo_audit() {
+    cargo audit --version >/dev/null 2>&1 ||
+        die "cargo-audit is not installed; run 'cargo install cargo-audit --locked'"
+}
+
 # The `## [label]` section body: the lines up to the next `## ` heading.
 changelog_section() {
     awk -v h="## [$1]" 'index($0, h) == 1 { on = 1; next } on && /^## / { exit } on' CHANGELOG.md
@@ -186,6 +191,12 @@ cmd_prepare() {
     git rev-parse -q --verify "refs/tags/v$version" >/dev/null && die "tag v$version already exists"
     changelog_has_section Unreleased ||
         die "the [Unreleased] section of CHANGELOG.md is empty; write the release notes first"
+    require_cargo_audit
+
+    # Refused here, before any release file changes: the usual fix (`cargo update -p <dep>`)
+    # touches Cargo.lock, which would otherwise ride along in the release commit.
+    step "cargo audit"
+    cargo audit || die "cargo audit failed; fix it in a commit on develop, then re-run '$0 prepare $version'"
 
     step "Stamping CHANGELOG.md as $version"
     # Renames the [Unreleased] section and rewrites the footer link block the way
@@ -231,9 +242,16 @@ cmd_prepare() {
 
 # Everything that must pass before the release commit reaches main.  `dist plan` and the
 # publish dry run are here because CI on main runs neither: skipping them would let a
-# packaging error surface only after the tag is public.
+# packaging error surface only after the tag is public.  `cargo audit` is here because the
+# first audit.yml run to see the release commit is the one its push to main starts, when a
+# failure can no longer be fixed below the release commit.  It goes first: it takes seconds,
+# and its policy (.cargo/audit.toml) is the one CI applies.
 run_checks() {
     local version=$1
+
+    step "cargo audit"
+    require_cargo_audit
+    cargo audit
 
     step "cargo fmt"
     cargo fmt -- --check

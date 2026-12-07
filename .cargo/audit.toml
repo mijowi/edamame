@@ -1,6 +1,6 @@
 # cargo-audit configuration — read automatically by `cargo audit` when run
-# from the repository root, so a local run and the CI job (`.github/
-# workflows/ci.yml`, job `audit`) reach the same verdict.  Nothing else in
+# from the repository root, so a local run and the CI workflow (`.github/
+# workflows/audit.yml`) reach the same verdict.  Nothing else in
 # this directory is consumed by cargo itself; there is deliberately no
 # `.cargo/config.toml` here.
 #
