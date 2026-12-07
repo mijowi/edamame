@@ -193,8 +193,9 @@ pub struct ThemeFile {
     pub hint_bar_diff: StyleSpec,
 }
 
-/// All theme-style fields, listed once; both `From` impls iterate it, so adding
-/// a style means one line here plus the two struct definitions.
+/// All theme-style fields, listed once for the `From` impls and the tests.  Adding
+/// a style means one entry here, the two struct definitions, and the element list
+/// in `docs/themes.md`.
 macro_rules! style_fields {
     ($mac:ident) => {
         $mac! {
@@ -274,14 +275,16 @@ impl From<&ThemeFile> for Theme {
 impl From<&Theme> for ThemeFile {
     fn from(t: &Theme) -> Self {
         macro_rules! collect {
-            ($($field:ident),* $(,)?) => {
+            ($($field:ident),* $(,)?) => {{
+                // Exhaustive, so a `Theme` field missing from `style_fields!` won't compile.
+                let Theme { palette, task_strikethrough, $($field),* } = t;
                 Self {
-                    light: t.palette.light,
-                    palette: (&t.palette).into(),
-                    task_strikethrough: t.task_strikethrough,
-                    $( $field: (&t.$field).into(), )*
+                    light: palette.light,
+                    palette: palette.into(),
+                    task_strikethrough: *task_strikethrough,
+                    $( $field: $field.into(), )*
                 }
-            };
+            }};
         }
         style_fields!(collect)
     }
@@ -300,108 +303,17 @@ mod tests {
         let parsed: ThemeFile = toml::from_str(&toml_str).expect("parse ThemeFile");
         let round_tripped: Theme = (&parsed).into();
 
-        macro_rules! check {
-            ($field:ident) => {
-                assert_eq!(
-                    original.$field, round_tripped.$field,
-                    concat!("field `", stringify!($field), "` did not round-trip")
-                );
-            };
+        macro_rules! check_all {
+            ($($field:ident),* $(,)?) => {{
+                $(
+                    assert_eq!(
+                        original.$field, round_tripped.$field,
+                        concat!("field `", stringify!($field), "` did not round-trip")
+                    );
+                )*
+            }};
         }
-        check!(h1);
-        check!(h1_rule);
-        check!(h2);
-        check!(h3);
-        check!(h4);
-        check!(h5);
-        check!(h6);
-        check!(bold);
-        check!(italic);
-        check!(strikethrough);
-        check!(highlight);
-        check!(code_span);
-        check!(code_span_dim);
-        check!(link_text);
-        check!(link_file);
-        check!(link_heading);
-        check!(image_placeholder);
-        check!(footnote);
-        check!(code_block_border);
-        check!(code_block_lang);
-        check!(code_block_text);
-        check!(syntax_keyword);
-        check!(syntax_string);
-        check!(syntax_comment);
-        check!(syntax_number);
-        check!(syntax_type);
-        check!(syntax_function);
-        check!(syntax_attribute);
-        check!(blockquote_bar);
-        check!(blockquote_text);
-        check!(rule);
-        check!(frontmatter_delimiter);
-        check!(frontmatter_key);
-        check!(frontmatter_value);
-        check!(list_bullet);
-        check!(list_number);
-        check!(task_unchecked);
-        check!(task_checked);
-        check!(task_complete_text);
-        check!(table_border);
-        check!(table_header);
-        check!(table_header_border);
-        check!(table_cell);
-        check!(table_row_even);
-        check!(table_row_odd);
-        check!(table_drop_indicator);
-        check!(table_drop_target);
-        check!(table_handle);
-        check!(table_handle_delete);
-        check!(status_bar);
-        check!(status_mode_preview);
-        check!(status_mode_rendered);
-        check!(status_mode_raw);
-        check!(status_filename);
-        check!(status_info);
-        check!(status_modified);
-        check!(status_breadcrumb_sep);
-        check!(status_breadcrumb_ancestor);
-        check!(status_breadcrumb_current);
-        check!(hint_bar);
-        check!(hint_chord);
-        check!(hint_label);
-        check!(transient_info);
-        check!(transient_success);
-        check!(transient_warning);
-        check!(transient_error);
-        check!(modal_bg);
-        check!(modal_title_normal);
-        check!(modal_title_warning);
-        check!(modal_title_error);
-        check!(modal_close_hint);
-        check!(modal_item);
-        check!(modal_item_hint);
-        check!(modal_item_selected);
-        check!(modal_item_selected_unfocused);
-        check!(modal_item_selected_hint);
-        check!(modal_description);
-        check!(modal_section_heading);
-        check!(modal_input_unfocused);
-        check!(modal_input_focused);
-        check!(modal_button_focused);
-        check!(normal);
-        check!(selection);
-        check!(selection_muted);
-        check!(status_mode_search);
-        check!(status_mode_vim_normal);
-        check!(status_mode_vim_insert);
-        check!(status_mode_vim_visual);
-        check!(active_line);
-        check!(cursor);
-        check!(line_number);
-        check!(scrollbar_track);
-        check!(scrollbar_thumb);
-        check!(scrollbar_thumb_active);
+        style_fields!(check_all);
         assert_eq!(
             original.task_strikethrough, round_tripped.task_strikethrough,
             "task_strikethrough did not round-trip"
@@ -638,111 +550,63 @@ italic = true
         let parsed: ThemeFile = toml::from_str(&toml_str).expect("parse");
         let theme: Theme = (&parsed).into();
 
-        macro_rules! check {
-            ($field:ident) => {
-                assert_eq!(
-                    default.$field, theme.$field,
-                    concat!(
-                        "field `",
-                        stringify!($field),
-                        "` did not match palette-derived default"
-                    )
-                );
-            };
+        macro_rules! check_all {
+            ($($field:ident),* $(,)?) => {{
+                $(
+                    assert_eq!(
+                        default.$field, theme.$field,
+                        concat!(
+                            "field `",
+                            stringify!($field),
+                            "` did not match palette-derived default"
+                        )
+                    );
+                )*
+            }};
         }
-        check!(h1);
-        check!(h1_rule);
-        check!(h2);
-        check!(h3);
-        check!(h4);
-        check!(h5);
-        check!(h6);
-        check!(bold);
-        check!(italic);
-        check!(strikethrough);
-        check!(highlight);
-        check!(code_span);
-        check!(code_span_dim);
-        check!(link_text);
-        check!(link_file);
-        check!(link_heading);
-        check!(image_placeholder);
-        check!(footnote);
-        check!(code_block_border);
-        check!(code_block_lang);
-        check!(code_block_text);
-        check!(syntax_keyword);
-        check!(syntax_string);
-        check!(syntax_comment);
-        check!(syntax_number);
-        check!(syntax_type);
-        check!(syntax_function);
-        check!(syntax_attribute);
-        check!(blockquote_bar);
-        check!(blockquote_text);
-        check!(rule);
-        check!(frontmatter_delimiter);
-        check!(frontmatter_key);
-        check!(frontmatter_value);
-        check!(list_bullet);
-        check!(list_number);
-        check!(task_unchecked);
-        check!(task_checked);
-        check!(task_complete_text);
-        check!(table_border);
-        check!(table_header);
-        check!(table_header_border);
-        check!(table_row_even);
-        check!(table_row_odd);
-        check!(table_drop_indicator);
-        check!(table_drop_target);
-        check!(table_handle);
-        check!(table_handle_delete);
-        check!(status_bar);
-        check!(status_mode_preview);
-        check!(status_mode_rendered);
-        check!(status_mode_raw);
-        check!(status_filename);
-        check!(status_info);
-        check!(status_modified);
-        check!(status_breadcrumb_sep);
-        check!(status_breadcrumb_ancestor);
-        check!(status_breadcrumb_current);
-        check!(hint_bar);
-        check!(hint_chord);
-        check!(hint_label);
-        check!(transient_info);
-        check!(transient_success);
-        check!(transient_warning);
-        check!(transient_error);
-        check!(modal_bg);
-        check!(modal_title_normal);
-        check!(modal_title_warning);
-        check!(modal_title_error);
-        check!(modal_close_hint);
-        check!(modal_item);
-        check!(modal_item_hint);
-        check!(modal_item_selected);
-        check!(modal_item_selected_unfocused);
-        check!(modal_item_selected_hint);
-        check!(modal_description);
-        check!(modal_section_heading);
-        check!(modal_input_unfocused);
-        check!(modal_input_focused);
-        check!(modal_button_focused);
-        check!(normal);
-        check!(selection);
-        check!(selection_muted);
-        check!(status_mode_search);
-        check!(status_mode_vim_normal);
-        check!(status_mode_vim_insert);
-        check!(status_mode_vim_visual);
-        check!(cursor);
-        check!(line_number);
-        check!(scrollbar_track);
-        check!(scrollbar_thumb);
-        check!(scrollbar_thumb_active);
-        // `table_cell` and `active_line` are intentionally `Style::default()`,
-        // which round-trips identically through both merge branches.
+        style_fields!(check_all);
+    }
+
+    /// `docs/themes.md` lists every styleable element by hand; hold it to the code.
+    #[test]
+    fn documented_element_names_match_the_code() {
+        use std::collections::BTreeSet;
+
+        macro_rules! names {
+            ($($field:ident),* $(,)?) => { [$(stringify!($field)),*] };
+        }
+        let actual = style_fields!(names);
+
+        let doc = include_str!("../../docs/themes.md");
+        let (count, rest) = doc
+            .split_once("<summary>All ")
+            .and_then(|(_, rest)| rest.split_once(" styleable elements</summary>"))
+            .expect("docs/themes.md has an `All N styleable elements` summary");
+        let (list, _) = rest
+            .split_once("</details>")
+            .expect("the element list is closed by `</details>`");
+
+        // Every odd piece between backticks is a code span, hence an element name.
+        let documented: Vec<&str> = list.split('`').skip(1).step_by(2).collect();
+
+        let actual_set: BTreeSet<&str> = actual.iter().copied().collect();
+        let mut unique = BTreeSet::new();
+        let duplicated: Vec<&str> = documented
+            .iter()
+            .copied()
+            .filter(|name| !unique.insert(*name))
+            .collect();
+        let missing: Vec<_> = actual_set.difference(&unique).collect();
+        let unknown: Vec<_> = unique.difference(&actual_set).collect();
+        assert!(
+            missing.is_empty() && unknown.is_empty() && duplicated.is_empty(),
+            "docs/themes.md element list is out of date: \
+             missing {missing:?}, unknown {unknown:?}, duplicated {duplicated:?}"
+        );
+        assert_eq!(
+            count.parse().ok(),
+            Some(actual.len()),
+            "docs/themes.md states the wrong number of styleable elements"
+        );
     }
 }
