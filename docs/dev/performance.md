@@ -59,6 +59,9 @@ Harness details that matter for reproducibility:
 
 Measured 2026-10-04 on macOS 15.7.5 (24G624), `rustc 1.98.0 (88d9e12ae 2026-08-18)`, criterion 0.8.2, mimalloc 0.1.52, before row provenance: expect today's figures up to ~10% higher on edits (see [Cost of row provenance](#cost-of-row-provenance)). Each figure is the median of three full-suite runs' criterion means, in ms. The three runs agreed within ~2% on most cases; the median absorbs the two that moved ~9% (`render_only/tables/20000`, `full_pipeline/nested/5000`).
 
+<details>
+<summary>Full tables: steady-state edit, cold open, stage breakdown</summary>
+
 **Steady-state edit** (`full_pipeline_memoized`):
 
 | Corpus | 1k | 5k | 20k |
@@ -71,8 +74,6 @@ Measured 2026-10-04 on macOS 15.7.5 (24G624), `rustc 1.98.0 (88d9e12ae 2026-08-1
 | `nested` | 0.296 | 1.47 | 6.86 |
 | `mixed` | 0.401 | 1.90 | 8.23 |
 
-Every corpus stays under 8 ms at 5k, with room to spare — the slowest, `tables`, takes 3.00 ms. At 20k no corpus exceeds the 16 ms budget: `code`, `nested` and `math` stay inside 8 ms, and `prose`, `lists`, `tables` and `mixed` sit in the marginal band.
-
 **Cold open** (`full_pipeline`):
 
 | Corpus | 1k | 5k | 20k |
@@ -84,8 +85,6 @@ Every corpus stays under 8 ms at 5k, with room to spare — the slowest, `tables
 | `math` | 0.365 | 1.73 | 7.04 |
 | `nested` | 5.62 | 29.3 | 119 |
 | `mixed` | 0.786 | 3.87 | 16.5 |
-
-`code` and `nested` exceed 16 ms from 5k; `tables` is comfortably inside it there, at 9.08 ms. At 20k, `tables`, `code`, `nested` and `mixed` take longer than one frame, while `prose`, `lists` and `math` stay inside it.
 
 **Stage breakdown at 20k:**
 
@@ -101,7 +100,13 @@ Every corpus stays under 8 ms at 5k, with room to spare — the slowest, `tables
 | `nested` | 119 | 3.03 | 115 | 0.730 | render (96.8%) |
 | `mixed` | 16.5 | 4.53 | 10.3 | 1.64 | render (62.7%) |
 
-Parse alone takes 7.74 ms for `prose` and 8.43 ms for `tables` at 20k, about half the 16 ms budget before any rendering. Memoization cannot remove that cost (see [Known ceilings](#known-ceilings)). Memoization brings every corpus under the budget at 20k, `tables` (41.5 → 13.8 ms) into the marginal band, since most of its remaining cost is the uncached parse.
+</details>
+
+**Steady-state edit:** Every corpus stays under 8 ms at 5k, with room to spare — the slowest, `tables`, takes 3.00 ms. At 20k no corpus exceeds the 16 ms budget: `code`, `nested` and `math` stay inside 8 ms, and `prose`, `lists`, `tables` and `mixed` sit in the marginal band.
+
+**Cold open:** `code` and `nested` exceed 16 ms from 5k; `tables` is comfortably inside it there, at 9.08 ms. At 20k, `tables`, `code`, `nested` and `mixed` take longer than one frame, while `prose`, `lists` and `math` stay inside it.
+
+**Parse share:** Parse alone takes 7.74 ms for `prose` and 8.43 ms for `tables` at 20k, about half the 16 ms budget before any rendering. Memoization cannot remove that cost (see [Known ceilings](#known-ceilings)). Memoization brings every corpus under the budget at 20k, `tables` (41.5 → 13.8 ms) into the marginal band, since most of its remaining cost is the uncached parse.
 
 **Resize** (`visual_cache_build`, `mixed`): 1.14 / 5.60 / 18.7 ms at 1k / 5k / 20k. It fits a frame at 5k and just misses one at 20k, once per quiesced resize, not per keystroke (see [Known ceilings](#known-ceilings)).
 
@@ -116,6 +121,9 @@ What these numbers show (M3 figures; the Linux shapes match):
 
 Measured 2026-10-27 at `develop` 3bef292 with the v0.1.7 release bump on Debian 13 (Linux 7.1.8), `rustc 1.99.0 (b940084d7 2026-09-28)`, criterion 0.8.2, mimalloc 0.1.52, on AC power with the `power-saver` profile, pinned to CPU 3. Each figure is the median of three full-suite runs' criterion means, in ms. The runs agreed within 1.8% on the median case; in eight cases one run hit a slow stretch (12–101% high), which the median discards.
 
+<details>
+<summary>Full tables: steady-state edit, cold open, stage breakdown</summary>
+
 **Steady-state edit** (`full_pipeline_memoized`):
 
 | Corpus | 1k | 5k | 20k |
@@ -127,8 +135,6 @@ Measured 2026-10-27 at `develop` 3bef292 with the v0.1.7 release bump on Debian 
 | `math` | 1.33 | 7.31 | 31.1 |
 | `nested` | 0.997 | 5.44 | 26.0 |
 | `mixed` | 1.49 | 7.86 | 34.5 |
-
-Every corpus stays inside the 16 ms budget at 5k; `tables`, `prose` and `lists` are in the marginal band, and `mixed` is just under it. At 20k only `code` stays inside it, just under 8 ms.
 
 **Cold open** (`full_pipeline`):
 
@@ -154,6 +160,10 @@ Every corpus stays inside the 16 ms budget at 5k; `tables`, `prose` and `lists` 
 | `nested` | 332 | 14.7 | 314 | 3.49 | render (94.5%) |
 | `mixed` | 55.7 | 22.5 | 29.0 | 4.19 | render (52.1%) |
 
+</details>
+
+**Steady-state edit:** Every corpus stays inside the 16 ms budget at 5k; `tables`, `prose` and `lists` are in the marginal band, and `mixed` is just under it. At 20k only `code` stays inside it, just under 8 ms.
+
 **Memoization** at 20k saves 95.7% for `code`, 92.2% for `nested`, 52.0% for `tables`, 38.1% for `mixed` and 5.3% for `math`; `prose` and `lists` stay within 1% of their cold cost.
 
 **Resize** (`visual_cache_build`, `mixed`): 3.63 / 17.0 / 54.6 ms at 1k / 5k / 20k.
@@ -164,6 +174,9 @@ Every corpus stays inside the 16 ms budget at 5k; `tables`, `prose` and `lists` 
 
 Row provenance records each leaf's source positions during the parse and each rendered row's origin during the render. Its cost was measured as user-space instructions per iteration on a pinned P-core (`perf stat -e cpu_core/instructions/u`), comparing the tree before the plan (`6cf3e85`) with the finished one, same toolchain, since wall-clock noise would hide most of these deltas. Each figure is (count at N iterations − count at 0) / N, each count the median of five runs; the noise floor is about ±1.5%.
 
+<details>
+<summary>Added instructions, by corpus and stage</summary>
+
 | Corpus (20k) | `parse_merged` | `render_only` | `full_pipeline` | `full_pipeline_memoized` |
 |---|---|---|---|---|
 | `prose` | +8.3% | +0.1% | +4.2% | +3.0% |
@@ -173,6 +186,8 @@ Row provenance records each leaf's source positions during the parse and each re
 | `math` | +16.7% | +0.6% | +10.7% | +10.6% |
 | `nested` | +16.8% | +0.1% | +0.5% | +0.4% |
 | `mixed` | +12.7% | +1.3% | +2.7% | +8.2% |
+
+</details>
 
 - **The cost is the parse, plus rendering lists.** Recording positions adds 8–17% to every parse. List rendering records the most row origins per line; everything else renders within noise of before.
 - **An edit pays more of it than a cold open.** A cold open of `tables`, `code` or `nested` is dominated by rendering, which barely moved; a memoized edit re-renders one block but still re-parses the whole document, so the parse increase passes straight through.

@@ -57,6 +57,9 @@ The release commit is made on `develop` and fast-forwarded onto `main`, so `main
 
 ### Recovering by hand
 
+<details>
+<summary>If a release fails partway: manual commands for each stage</summary>
+
 The script only wraps commands; any stage can be done manually. `push` and `release` resume from whichever of these steps already happened:
 
 ```bash
@@ -86,6 +89,8 @@ scripts/release.sh verify
 ```
 
 Run `dist plan --tag "v$VERSION"` and `cargo publish --dry-run --locked` before re-tagging if the fix touches packaging; `push` would have run them. If the GitHub Release or the crate *was* published, the tag must not move: release `X.Y.Z+1` instead.
+
+</details>
 
 ### Prerequisites
 

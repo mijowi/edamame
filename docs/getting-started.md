@@ -124,31 +124,11 @@ The flag list is short by design — everything else is configured from inside t
 | `--log` | Write a debug log for this run |
 | `--` | Treat everything after it as the file name |
 
-Use `--doctor` when you're experiencing a problem with edamame. It reports which version you're running, which terminal you're running it in, and what that terminal supports:
+### Troubleshooting
 
-```bash
-$ edamame --doctor
-edamame 0.1.0
+`--doctor` reports which version you're running, which terminal you're running it in, and what that terminal supports. Paste the output into a [bug report](https://github.com/mijowi/edamame/issues) to provide valuable context about your system and terminal.
 
-System
-  OS:         macOS 15.6 (aarch64)
-  Terminal:   ghostty 1.3.1
-  TERM:       xterm-ghostty
-  COLORTERM:  truecolor
-  Locale:     en_US.UTF-8 (LANG)
-  tmux:       no
-
-Terminal capabilities
-  ok   Color:     truecolor (24-bit)
-  ok   Images:    Kitty graphics
-  ok   Mouse:     enabled
-  ok   Keyboard:  Kitty keyboard protocol
-  ok   Unicode:   UTF-8 locale
-```
-
-Paste that into a [bug report](https://github.com/mijowi/edamame/issues) — it gives us valuable context about your system and terminal. Note that redirecting either stream (`edamame --doctor > report.txt`, or piping something in) means the Images and Keyboard rows come back as `unknown`: detecting those two means writing a question to the terminal and reading its reply back, so it needs both stdout and stdin attached to a real one. Copy from the screen instead.
-
-`--no-config` can be useful for troubleshooting. It starts edamame with no theme files, no keybinding overrides, and no other settings. This helps separate "edamame is broken" from "my config is broken" in one step. Your real config is safe: settings you change during a `--no-config` run apply to that session only.
+`--no-config` starts edamame with no theme files, no keybinding overrides, and no other settings. This helps separate "edamame is broken" from "my config is broken" in one step. Your real config is safe; settings you change during a `--no-config` run apply to that session only.
 
 ---
 

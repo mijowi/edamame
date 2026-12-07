@@ -45,7 +45,8 @@ primary = "#a3d977"
 
 Everything not mentioned falls back to the built-in default, and every styled element in the UI is derived from the palette. **Retinting the palette retints the whole app** — that is the intended way to write a theme.
 
-A more complete example:
+<details>
+<summary>A more complete example</summary>
 
 ```toml
 # Show this theme under "Light" in the picker. Purely a picker filter —
@@ -76,6 +77,8 @@ code    = "#c099ff"
 diff_add    = "#c3e88d"
 diff_delete = "#ff757f"
 ```
+
+</details>
 
 ### ⚠️ One trap: `task_strikethrough`
 
@@ -161,7 +164,8 @@ Those six are the complete set of modifiers. There is no blink or hidden.
 
 ### Element names
 
-**All 109 styleable elements:**
+<details>
+<summary>All 109 styleable elements</summary>
 
 **Headings** — `h1` `h1_rule` `h2` `h3` `h4` `h5` `h6`
 
@@ -170,10 +174,6 @@ Those six are the complete set of modifiers. There is no blink or hidden.
 **Blocks** — `code_block_border` `code_block_lang` `code_block_text` `blockquote_bar` `blockquote_text` `rule`
 
 **Syntax highlighting** — `syntax_keyword` `syntax_string` `syntax_comment` `syntax_number` `syntax_type` `syntax_function` `syntax_attribute`
-
-These color the tokens inside a fenced code block, and they are *layered over* `code_block_text` rather than replacing it — so each one only needs to say what differs, and none of them should set a `bg` (the code surface owns that). All seven derive from the palette, so every built-in theme has a coherent set without listing them. Setting all seven to plain `fg = ...` matching `code_block_text` effectively flattens highlighting for that theme; turning it off entirely is `syntax_highlighting = false` in `config.toml`.
-
-A *derived* syntax color is automatically lifted toward `text` until it reaches a 4.5:1 contrast ratio against the code-block background, keeping its hue — a palette slot picked to read well on the page can otherwise land close to the code surface. This applies only to colors edamame derives for you. A color you name explicitly in a `[syntax_*]` section is used exactly as written, so if you override these, check them against your `code_block_text` background yourself.
 
 **Frontmatter** — `frontmatter_delimiter` `frontmatter_key` `frontmatter_value`
 
@@ -199,6 +199,12 @@ A *derived* syntax color is automatically lifted toward `text` until it reaches 
 
 **Diff review** — `diff_add_line` `diff_delete_line` `diff_add_line_unfocused` `diff_delete_line_unfocused` `diff_add_inline` `diff_delete_inline` `diff_add_inline_unfocused` `diff_delete_inline_unfocused` `diff_decision_pending` `diff_decision_accepted` `diff_decision_rejected` `diff_decision_unfocused` `status_bar_diff` `hint_bar_diff`
 
+</details>
+
+The `syntax_*` elements color the tokens inside a fenced code block, and they are *layered over* `code_block_text` rather than replacing it — so each one only needs to say what differs, and none of them should set a `bg` (the code surface owns that). All seven derive from the palette, so every built-in theme has a coherent set without listing them. Setting all seven to plain `fg = ...` matching `code_block_text` effectively flattens highlighting for that theme; turning it off entirely is `syntax_highlighting = false` in `config.toml`.
+
+A *derived* syntax color is automatically lifted toward `text` until it reaches a 4.5:1 contrast ratio against the code-block background, keeping its hue — a palette slot picked to read well on the page can otherwise land close to the code surface. This applies only to colors edamame derives for you. A color you name explicitly in a `[syntax_*]` section is used exactly as written, so if you override these, check them against your `code_block_text` background yourself.
+
 ---
 
 ## What gets derived for you
@@ -213,6 +219,9 @@ You don't have to specify these — they're computed from the palette:
 
 ### If you build a theme from indexed or named colors
 
+<details>
+<summary>Using indexed or named colors? What you have to set by hand</summary>
+
 Blending, darkening and contrast-picking are only defined for 24-bit RGB. Give the palette indexed or named colors and every derivation above quietly becomes a no-op:
 
 - `h1`–`h6` collapse to flat `primary` / `secondary` with no ramp
@@ -223,6 +232,8 @@ Blending, darkening and contrast-picking are only defined for 24-bit RGB. Give t
 So an indexed-color theme has to write those out by hand. Set `[h1]`–`[h6]`, the four code styles (`code_span`, `code_span_dim`, `code_block_border`, `code_block_text`), and `[diff_add_line]` and `[diff_delete_line]`. The built-in `256 Dark` and `256 Light` do exactly this — copy one as a starting point rather than starting from a hex theme.
 
 This does not apply to hex themes, which is nearly all of them.
+
+</details>
 
 ---
 

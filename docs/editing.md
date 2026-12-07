@@ -320,7 +320,8 @@ If you'd rather see the rest of a changeset in your usual tool in the same pass,
 
 Don't combine this with `--dir-diff` (`-d`): that hands the tool two *directories* to compare at once, and edamame only supports one pair of files at a time.
 
-#### Picking edamame for Markdown automatically
+<details>
+<summary>Advanced: set up a gitattributes diff driver</summary>
 
 To have git choose edamame for Markdown on its own — no flags, and for plain `git diff` as well — use a gitattributes diff driver. It needs a small wrapper, because git calls a driver with seven arguments rather than two:
 
@@ -337,6 +338,8 @@ echo '*.md diff=edamame' >> .gitattributes
 ```
 
 Both `git diff` and `git difftool` honor the attribute, and only for the paths it matches — a `git difftool` run will send your `.md` files to edamame and everything else to your usual tool. The catch is the pager: `git diff` pipes its output through one, which a full-screen program can't share, so use `git --no-pager diff` (or set `GIT_PAGER=cat`). `git difftool` uses no pager and needs nothing extra.
+
+</details>
 
 ---
 
