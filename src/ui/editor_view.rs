@@ -163,18 +163,7 @@ impl<'a> StatefulWidget for EditorView<'a> {
         // Reserved BEFORE the scrollbar / max-width layout so wrap and overflow decisions use
         // the correct content width.
         let mode = self.state.mode;
-        let line_count = if self.show_line_numbers {
-            match mode {
-                // Buffer lines in every mode: the gutter numbers source lines, and this count
-                // drives its *width*, which must follow the largest number displayed.
-                Mode::Preview | Mode::Rendered | Mode::Raw => self.state.buffer.line_count(),
-                // No gutter in diff mode: the interleaved old/new ropes share no consistent
-                // numbering, and the per-hunk glyph carries the "where am I" affordance.
-                Mode::Diff => 0,
-            }
-        } else {
-            0
-        };
+        let line_count = super::gutter::gutter_line_count(self.state, self.show_line_numbers);
         let (gutter_area, full_after_gutter) =
             super::gutter::split_gutter(full_doc_area, line_count);
 

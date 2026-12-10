@@ -52,7 +52,7 @@ pub use export_modal::{
     ExportView,
 };
 pub use export_theme_modal::{ExportThemeResponse, ExportThemeState, ExportThemeView};
-pub use gutter::split_gutter;
+pub use gutter::{gutter_line_count, split_gutter};
 pub use image_view::ImageLayoutSnapshot;
 pub use insert_table_modal::{InsertTableResponse, InsertTableState, InsertTableView};
 pub use keybinds_overlay::KeybindsResponse;

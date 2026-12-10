@@ -2,6 +2,25 @@ use std::fmt::Write;
 
 use ratatui::{buffer::Buffer, layout::Rect, style::Style};
 
+use crate::editor::{EditorState, Mode};
+
+/// The line count that sizes the gutter, `0` for none.  `EditorView::render` reserves the gutter
+/// and `App::compute_doc_dims` predicts that reservation for `viewport_width` and hit-testing;
+/// both call this so the predicted and painted document widths cannot disagree.
+///
+/// Buffer lines in every mode: the gutter numbers source lines, and its width must follow the
+/// largest number displayed.  No gutter in diff mode: the interleaved old/new ropes share no
+/// consistent numbering, and the per-hunk glyph carries the "where am I" affordance.
+pub fn gutter_line_count(state: &EditorState, show_line_numbers: bool) -> usize {
+    if !show_line_numbers {
+        return 0;
+    }
+    match state.mode {
+        Mode::Preview | Mode::Rendered | Mode::Raw => state.buffer.line_count(),
+        Mode::Diff => 0,
+    }
+}
+
 /// Gutter width: digits needed for `line_count` plus two columns of padding.
 pub fn gutter_width(line_count: usize) -> u16 {
     if line_count == 0 {

@@ -335,17 +335,8 @@ impl App {
         };
         // Mirror `EditorView::render`'s gutter + scrollbar + max-width layout so
         // `viewport_width`, hit-testing and wrap agree with the painted area.
-        let line_count = if self.config.editor.show_line_numbers {
-            match self.editor.mode {
-                Mode::Preview | Mode::Rendered => self.editor.parsed.line_count(),
-                Mode::Raw => self.editor.buffer.line_count(),
-                // Diff mode paints no gutter; zero keeps `viewport_width`
-                // matching what `DiffView` paints into.
-                Mode::Diff => 0,
-            }
-        } else {
-            0
-        };
+        let line_count =
+            crate::ui::gutter_line_count(&self.editor, self.config.editor.show_line_numbers);
         let (_gutter, full_after_gutter) = crate::ui::split_gutter(full_doc_area, line_count);
         let (doc_area, _bar) = layout_doc_with_scrollbar(
             full_after_gutter,
@@ -1511,6 +1502,7 @@ mod tests {
 
     use crate::app::test_utils::app_with_buffer;
     use crate::config::{KeyBindingOverrides, KeyMap};
+    use crate::editor::Mode;
     use crate::search::SearchState;
     use crate::ui::text_input::PASTE_CHAR_CAP;
 
@@ -1521,6 +1513,31 @@ mod tests {
             doc_height: 10,
             doc_width: 60,
             doc_area: Rect::new(0, 0, 60, 10),
+        }
+    }
+
+    /// The gutter numbers source lines, so `compute_doc_dims` must size it from the buffer's line
+    /// count as `EditorView` does.  Two tables render past nine rows from under ten source lines:
+    /// sizing from the rendered count predicted a gutter one cell wider than the painted one.
+    #[test]
+    fn doc_dims_size_the_gutter_from_source_lines_like_the_painter() {
+        let mut app = app_with_buffer("| a |\n|---|\n| 1 |\n\n| b |\n|---|\n| 2 |\n", 0);
+        app.config.editor.show_line_numbers = true;
+        app.config.editor.max_width_enabled = false;
+        assert!(app.editor.buffer.line_count() < 10);
+        for mode in [Mode::Preview, Mode::Rendered, Mode::Raw] {
+            app.editor.mode = mode;
+            assert!(
+                app.editor.parsed.line_count() >= 10,
+                "fixture must cross a digit boundary"
+            );
+            // 60 rows fit the whole document, so no scrollbar column is reserved.
+            let dims = app.compute_doc_dims(ratatui::layout::Size::new(100, 60));
+            assert_eq!(
+                dims.doc_width,
+                100 - 3,
+                "{mode:?}: a one-digit gutter is three cells"
+            );
         }
     }
 
