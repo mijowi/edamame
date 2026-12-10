@@ -99,7 +99,7 @@ unicode-properties = { version = "0.1", default-features = false, features = ["g
 # `regex` so the vim→regex translator can reach backreferences and
 # lookaround, which the linear-time engine cannot express; it delegates to
 # `regex` for the simple fast path and backtracks only for a fancy feature.
-fancy-regex = "0.20"
+fancy-regex = "0.21"
 
 # Syntax highlighting for fenced code blocks — parsing only.  The feature
 # list is load-bearing, like `image`'s below:
@@ -150,7 +150,7 @@ arboard = { version = "3", optional = true, features = [
 # (docs/security.md), no matter what that line says.  It also dragged the
 # AVIF *encoder* (`ravif` → `rav1e` → the unmaintained `paste`,
 # RUSTSEC-2024-0436) into a program that encodes nothing.
-ratatui-image = { version = "11", default-features = false, features = [
+ratatui-image = { version = "12", default-features = false, features = [
   "crossterm",
 ] }
 
