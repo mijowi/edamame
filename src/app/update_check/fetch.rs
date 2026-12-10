@@ -12,8 +12,15 @@ use crate::app::AppEvent;
 /// Project homepage, opened by the About modal's footer button.
 pub(crate) const GITHUB_URL: &str = "https://github.com/mijowi/edamame";
 
-/// The one endpoint this feature talks to.  A compile-time constant, never derived from the
-/// open document or from config — see `docs/dev/security-invariants.md`.
+/// The small JSON file attached to each release (`scripts/update-json.sh`), in the shape of the
+/// API's release object.  Fetched by a counted check: GitHub publishes how often an asset was
+/// downloaded, and that total is the only usage figure the project collects — see
+/// `docs/dev/usage-stats.md`.
+const UPDATE_FILE_URL: &str =
+    "https://github.com/mijowi/edamame/releases/latest/download/update.json";
+
+/// The uncounted endpoint.  Like [`UPDATE_FILE_URL`] a compile-time constant, never derived from
+/// the open document or from config — see `docs/dev/security-invariants.md`.
 const RELEASES_API_URL: &str = "https://api.github.com/repos/mijowi/edamame/releases/latest";
 
 /// Bounds connect / response / body phases so an unreachable endpoint can't pin the worker.
@@ -29,11 +36,20 @@ pub(crate) fn release_url(tag: &str) -> String {
     format!("{GITHUB_URL}/releases/tag/{tag}")
 }
 
+/// Where a check reads the latest release from.
+fn check_url(counted: bool) -> &'static str {
+    if counted {
+        UPDATE_FILE_URL
+    } else {
+        RELEASES_API_URL
+    }
+}
+
 /// Spawn the release-check worker.  The result lands on `tx` as
 /// [`AppEvent::ReleaseCheckResult`]; a dropped receiver is ignored (the app is shutting down).
-pub(crate) fn spawn_release_check(tx: mpsc::Sender<AppEvent>) {
+pub(crate) fn spawn_release_check(tx: mpsc::Sender<AppEvent>, counted: bool) {
     std::thread::spawn(move || {
-        let result = fetch_release(RELEASES_API_URL);
+        let result = fetch_release(check_url(counted));
         let _ = tx.send(AppEvent::ReleaseCheckResult(result));
     });
 }
@@ -41,6 +57,8 @@ pub(crate) fn spawn_release_check(tx: mpsc::Sender<AppEvent>) {
 /// Blocking GET + parse.  Runs on the worker thread only.
 fn fetch_release(url: &str) -> Result<ReleaseInfo, String> {
     let agent: ureq::Agent = ureq::Agent::config_builder()
+        // The release file is served by a redirect to GitHub's asset host.
+        .https_only(true)
         .timeout_connect(Some(FETCH_TIMEOUT))
         .timeout_recv_response(Some(FETCH_TIMEOUT))
         .timeout_recv_body(Some(FETCH_TIMEOUT))
@@ -65,6 +83,19 @@ fn fetch_release(url: &str) -> Result<ReleaseInfo, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Shipped versions and the usage count depend on both URLs, so they are spelled out.
+    #[test]
+    fn only_a_counted_check_downloads_the_release_file() {
+        assert_eq!(
+            check_url(true),
+            "https://github.com/mijowi/edamame/releases/latest/download/update.json"
+        );
+        assert_eq!(
+            check_url(false),
+            "https://api.github.com/repos/mijowi/edamame/releases/latest"
+        );
+    }
 
     #[test]
     fn release_url_names_the_tag() {

@@ -74,7 +74,8 @@ appearance = "dark"
 # Show the first-run welcome modal at startup.
 # show_welcome = true
 
-# Check GitHub for a newer release at startup, silent unless one exists.  See docs/security.md.
+# Check GitHub daily for a newer release, silent unless one exists.
+# Adds to an anonymous usage count.  See docs/security.md.
 # check_for_updates = true
 
 # Show an occasional startup tip about a less-obvious feature, at most once a day.

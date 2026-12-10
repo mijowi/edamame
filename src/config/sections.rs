@@ -15,7 +15,7 @@ pub struct EditorConfig {
     /// Show the first-run welcome modal at startup.  Also gates the four legacy startup prompts
     /// (images, remote images, diagrams, capabilities) so the user is never double-prompted.
     pub show_welcome: bool,
-    /// Check GitHub for a newer release at startup.  Turning it off suppresses only the
+    /// Check GitHub daily for a newer release.  Turning it off suppresses only the
     /// *automatic* check; the explicit entry points always check on request.
     pub check_for_updates: bool,
     /// Show an occasional startup tip pointing at a less-obvious feature, at most once a day and

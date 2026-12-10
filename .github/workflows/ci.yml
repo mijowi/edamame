@@ -30,6 +30,13 @@ jobs:
           components: rustfmt
       - run: cargo fmt --check
 
+  scripts:
+    name: Scripts
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 scripts/usage-stats-test.py
+
   clippy:
     name: Clippy
     runs-on: ubuntu-latest
@@ -81,7 +88,12 @@ jobs:
       # *target*, so a lib failure would abort the run before `tests/` is
       # even built, and the log would show one failure where there may be
       # many.  The Windows baseline run did exactly that.
+      #
+      # `EDAMAME_REQUIRE_JQ`: the update.json script test skips without `jq`
+      # so a packager's build stays green; here a missing `jq` must fail it.
       - name: Test
+        env:
+          EDAMAME_REQUIRE_JQ: "1"
         run: cargo test --no-fail-fast --no-default-features
 
       # The four watcher tests that wait on an OS-delivered inotify /

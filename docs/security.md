@@ -44,7 +44,7 @@ A custom format always embeds because its converter (weasyprint, pandoc, …) wo
 
 ### The update check sends nothing about you
 
-Once a day at startup, edamame asks GitHub whether a newer version exists. The request URL is fixed — nothing in a document or your configuration can change it — and it carries only edamame's version number: no account, no usage data, nothing from your documents. Nothing is downloaded or installed. You can turn this off on the welcome screen or in Settings.
+Once a day, edamame downloads the latest release's version number and its changelog entry from GitHub to see if a new version exists. The request includes no information besides edamame's version number and the URL is fixed. As with any web request, GitHub sees your IP address; the project sees only the total. Nothing is installed. GitHub counts these downloads and the project records the total daily to estimate how many people use edamame. You can turn this off on the welcome screen or in Settings.
 
 ### Links that could run something ask first
 

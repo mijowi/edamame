@@ -1,6 +1,6 @@
 //! GitHub latest-release check.  Two triggers share one session cache
-//! (`App::latest_release`): the silent startup check (at most once per
-//! [`policy::CHECK_INTERVAL_SECS`], only when enabled, only raising a modal once the stack
+//! (`App::latest_release`): the silent automatic check (at startup or on later
+//! input, at most once per UTC day, only when enabled, only raising a modal once the stack
 //! is clear) and the explicit About / palette request, which always re-fetches and also
 //! reports "up to date" and failures.  See `docs/dev/update-check.md`.
 //!

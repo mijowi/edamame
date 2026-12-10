@@ -9,6 +9,7 @@
 //! seeding this file once and stripping the four keys.
 
 use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
@@ -41,7 +42,7 @@ pub struct State {
     /// diffs quiet.
     pub seen_daily_tips: Vec<u32>,
     /// Unix epoch seconds the last daily tip was shown, stamped when it fires; `0` means never.
-    /// The daily-tip gate reads it exactly as the update check reads [`Self::last_update_check`].
+    /// The daily-tip gate waits a full 24 hours from it; the update check, until the next UTC day.
     pub last_tip_shown: u64,
     /// Where the cursor sat in a file when the session that last left it ended, so reopening the
     /// file resumes there.  See [`State::remember_cursor`] for the order and the cap.
@@ -137,7 +138,9 @@ impl State {
     }
 
     /// Persist to `state.toml`.  A plain serialize — the file is machine-only, so there are no
-    /// comments to preserve and no merge to perform (unlike [`Config::save`](Config::save)).
+    /// comments to preserve (unlike [`Config::save`](Config::save)) — except that a newer
+    /// `last_update_check` already on disk is kept: a session open since yesterday must not undo
+    /// today's stamp, which is all that keeps the usage count to one per day.
     ///
     /// A `--no-config` session returns `Ok(())` without writing, matching `Config::save`.
     pub fn save(&self) -> Result<()> {
@@ -151,11 +154,27 @@ impl State {
                 format!("Failed to create data directory: {}", parent.display())
             })?;
         }
-        let output = toml::to_string_pretty(self).context("Failed to serialize state to TOML")?;
+        let mut state = self.clone();
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs());
+        state.last_update_check =
+            latest_check(self.last_update_check, Self::load().last_update_check, now);
+        let output = toml::to_string_pretty(&state).context("Failed to serialize state to TOML")?;
         std::fs::write(&path, output)
             .with_context(|| format!("Failed to write state file: {}", path.display()))?;
         Ok(())
     }
+}
+
+/// The later of two check stamps, ignoring one in the future (the clock was wrong when it was
+/// written) so that it can't outlast a good one.
+fn latest_check(ours: u64, on_disk: u64, now: u64) -> u64 {
+    [ours, on_disk]
+        .into_iter()
+        .filter(|&stamp| stamp <= now)
+        .max()
+        .unwrap_or(0)
 }
 
 #[cfg(test)]
@@ -254,6 +273,43 @@ mod tests {
         state.save().expect("save ok");
         assert!(dir.path().join("edamame/state.toml").exists());
         assert_eq!(State::load().last_version_seen, "9.9.9");
+    }
+
+    #[test]
+    fn the_latest_check_is_the_newest_stamp_not_in_the_future() {
+        assert_eq!(
+            latest_check(10, 20, 30),
+            20,
+            "another session checked since"
+        );
+        assert_eq!(latest_check(20, 10, 30), 20, "this session checked");
+        assert_eq!(latest_check(20, 99, 30), 20, "future stamp on disk");
+        assert_eq!(latest_check(99, 20, 30), 20, "future stamp in memory");
+        assert_eq!(latest_check(99, 99, 30), 0, "both bogus: never checked");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn an_older_session_does_not_undo_a_newer_check_stamp() {
+        let _lock = crate::test_env::env_lock();
+        let dir = tempfile::tempdir().unwrap();
+        let _xdg = crate::test_env::EnvGuard::set("XDG_DATA_HOME", dir.path());
+
+        let mut older = State {
+            last_update_check: 1_000,
+            ..State::default()
+        };
+        let newer = State {
+            last_update_check: 2_000,
+            ..State::default()
+        };
+        newer.save().expect("save ok");
+        older.remember_cursor("/notes.md".to_owned(), 7);
+        older.save().expect("save ok");
+
+        let saved = State::load();
+        assert_eq!(saved.last_update_check, 2_000);
+        assert_eq!(saved.cursor_for("/notes.md"), Some(7));
     }
 
     /// Write order *is* the recency order, so re-remembering a file moves it to the end.

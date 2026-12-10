@@ -137,7 +137,7 @@ A buffer with unsaved edits always prompts, regardless of this setting. edamame 
 | `check_for_updates` | bool | `true` | settings overlay, welcome modal |
 | `daily_tips` | bool | `true` | settings overlay, tip modal |
 
-`check_for_updates` is used by edamame to govern the automatic release check at startup. It runs at most once every 24 hours — and not before the first-run welcome screen has been answered, so turning it off there stops the first check too. It is silent unless there is a new release. Turning it off disables the automatic check.
+`check_for_updates` is used by edamame to govern the automatic release check. It runs at startup or once a day (UTC) — and not before the first-run welcome screen has been answered, so turning it off there stops the first check too. It is silent unless there is a new release. Turning it off disables the automatic check, and leaves you out of the [usage count](security.md#the-update-check-sends-nothing-about-you).
 
 `daily_tips` shows an occasional startup tip pointing at a less-obvious feature. Each tip is shown once. Turn it off here, in the settings overlay, or with the tip's own "Don't show tips" button. To read them any time, `Ctrl-P` → "Browse tips".
 

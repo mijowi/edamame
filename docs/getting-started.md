@@ -23,7 +23,7 @@ A welcome screen appears the first time you run edamame. It shows a short introd
 - **Remote images** — whether to fetch images from the web. Leave this on "Ask" if you are concerned about e.g. tracking pixels in documents you open. See [security.md](security.md).
 - **Vim mode** — edamame supports a focused subset of vim features. See [vim-mode.md](vim-mode.md).
 - **Autosave** — save automatically a few seconds after you stop typing. See [configuration.md](configuration.md#saving).
-- **Check for updates** — edamame checks GitHub once a day so it can notify you of a new release. This is on by default, but the first check doesn't occur until after the welcome screen is dismissed. 
+- **Check for updates** — edamame checks GitHub once a day so it can notify you of a new release. This is on by default, but the first check doesn't occur until after the welcome screen is dismissed. It also adds to an [anonymous usage count](security.md#the-update-check-sends-nothing-about-you).
 
 ![edamame's welcome screen on first launch](https://raw.githubusercontent.com/mijowi/mijowi.com/refs/heads/main/edamame/media/welcome.jpg)
 

@@ -243,6 +243,76 @@ mod tests {
          ```sh\ncurl -LsSf https://example/edamame-installer.sh | sh\n```\n\n\
          ## Download edamame 0.1.0\n\n| File | Platform |\n";
 
+    /// Runs `scripts/update-json.sh` on a small project and reads what it wrote.  Skipped where
+    /// there is no script (the published crate leaves it out) or no `jq`, so that a packager's
+    /// minimal build stays green — unless `EDAMAME_REQUIRE_JQ` is set, as CI sets it, so that CI
+    /// can't lose this test unnoticed.
+    #[cfg(unix)]
+    #[test]
+    fn the_release_file_script_writes_what_the_parser_reads() {
+        use std::path::Path;
+        use std::process::{Command, Stdio};
+
+        let _lock = crate::test_env::env_lock();
+        let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts/update-json.sh");
+        if !script.exists() {
+            return;
+        }
+        let jq = Command::new("jq")
+            .arg("--version")
+            .stdout(Stdio::null())
+            .status();
+        if !jq.is_ok_and(|s| s.success()) {
+            assert!(
+                std::env::var_os("EDAMAME_REQUIRE_JQ").is_none(),
+                "EDAMAME_REQUIRE_JQ is set, but `jq` (which the release build needs) is missing"
+            );
+            return;
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        // The script works on the project it sits in.
+        std::fs::create_dir(root.join("scripts")).unwrap();
+        let copy = root.join("scripts/update-json.sh");
+        std::fs::copy(script, &copy).unwrap();
+        std::fs::write(
+            root.join("Cargo.toml"),
+            "[workspace.package]\nversion = \"9.9.9\"\n\n[package]\nversion = \"0.2.1\"\n",
+        )
+        .unwrap();
+        let generate = |changelog: &str| {
+            std::fs::write(root.join("CHANGELOG.md"), changelog).unwrap();
+            let status = Command::new("bash").arg(&copy).status().unwrap();
+            assert!(status.success());
+            let json = std::fs::read_to_string(root.join("update.json")).unwrap();
+            parse_release(&json).expect("a release")
+        };
+
+        let release = generate(
+            "# Changelog\n\n## [0.2.10] - x\n\n- Later\n\n## [0.2.1] - x\n\n\
+             - Says \"hi\" to `C:\\new` – é\n\n## [0.2.0] - x\n\n- Earlier\n",
+        );
+        assert_eq!(release.tag, "v0.2.1");
+        let notes = release.notes.join("\n");
+        assert!(notes.contains(r#"Says "hi" to `C:\new` – é"#), "{notes}");
+        assert!(
+            !notes.contains("Later") && !notes.contains("Earlier"),
+            "{notes}"
+        );
+
+        let oldest = generate("## [0.2.1] - x\n\n- First\n\n[0.2.1]: https://example.com\n");
+        let notes = oldest.notes.join("\n");
+        assert!(
+            notes.contains("First") && !notes.contains("example.com"),
+            "{notes}"
+        );
+
+        let unlisted = generate("## [0.2.0] - x\n\n- Earlier\n");
+        assert_eq!(unlisted.tag, "v0.2.1");
+        assert!(unlisted.notes.is_empty(), "still notifies, with no notes");
+    }
+
     #[test]
     fn parse_tag_name_extracts_from_release_json() {
         let body = r#"{"url":"https://api.github.com/…","tag_name":"v0.2.1","name":"v0.2.1"}"#;

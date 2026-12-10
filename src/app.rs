@@ -249,7 +249,7 @@ pub struct App {
     /// paired with [`Self::diagram_render_watch_version`] for edit-edge detection.
     diagram_render_hold_until: Option<Instant>,
     /// When the last key press reached the editor (not a modal) — the typing clock the
-    /// mid-session images prompt waits on.  See
+    /// mid-session images prompt and the update notice wait on.  See
     /// [`IMAGES_PROMPT_TYPING_PAUSE`](image_dispatch::IMAGES_PROMPT_TYPING_PAUSE).
     last_editor_key_at: Option<Instant>,
     /// When a held images prompt may open, so the run loop wakes for it; `None` when nothing
@@ -282,29 +282,30 @@ pub struct App {
     /// Hash of the last-observed on-disk bytes, updated on load, save, and every accepted
     /// `FileChanged`.  The `FileChanged` arm compares against it to drop echoes of our own writes.
     pub(crate) last_disk_hash: Option<u64>,
-    /// Last resolved release-check status, shared by the startup and explicit checks so the
+    /// Last resolved release-check status, shared by the automatic and explicit checks so the
     /// update modal has something to render the instant it opens.
     latest_release: Option<update_check::ReleaseStatus>,
     /// True while a release-check worker is in flight, so a second
     /// trigger can't spawn a duplicate request.
     release_check_in_flight: bool,
-    /// Whether the startup check should run, decided in [`App::new`] and acted on later by
-    /// [`App::spawn_startup_update_check`].  Split because `App::new` has no channel to send a
+    /// Whether the automatic check should run, decided in [`App::new`] (and, for a session that
+    /// outlives the day, by [`App::rearm_update_check`]) and acted on later by
+    /// [`App::spawn_automatic_update_check`].  Split because `App::new` has no channel to send a
     /// result on, and because the check waits out the welcome modal — where the user answers the
     /// `check_for_updates` question in the first place.
-    startup_update_check_due: bool,
+    update_check_due: bool,
     /// Last `markdown::highlight::warm_generation()` acted on.  Grammars compile on a worker, so
     /// a block in a not-yet-compiled language renders plain until the counter moves and
     /// `tick_syntax_warm` reparses.  Seeded from the live counter (a second `App` in one process
     /// would otherwise reparse for nothing) and read *before* this session's first render, or a
     /// compile landing in between would be seeded in and never seen as a change.
     syntax_warm_generation: u64,
-    /// A release a *startup* check found worth announcing, pushed once `tick_update_notice` sees
+    /// A release an *automatic* check found worth announcing, pushed once `tick_update_notice` sees
     /// an empty modal stack.  An explicit check opens its own modal instead.
     pending_update_notice: Option<update_check::ReleaseInfo>,
-    /// True while the in-flight check is the silent startup one — the only flavor that may arm
+    /// True while the in-flight check is the silent automatic one — the only flavor that may arm
     /// `pending_update_notice`.
-    update_check_is_startup: bool,
+    update_check_is_automatic: bool,
     /// Whether a daily tip is owed this launch, decided in [`App::new`] and acted on by
     /// [`App::tick_daily_tip`] once startup settles.  Split from the act like the update check,
     /// and for the same reason: the tip waits out the update result and any startup modal.
@@ -592,10 +593,9 @@ impl App {
         }
 
         // Decided here, before any modal can have been dismissed, but acted on later: `app_tx`
-        // doesn't exist until `run()` spawns the event threads.  Both gates read one clock so a
-        // launch can't see the tip window as elapsed and the update window as not, or vice versa.
+        // doesn't exist until `run()` spawns the event threads.  Both gates read one `now`.
         let now = update_check::now_unix();
-        let startup_update_check_due = update_check::network_check_due(
+        let update_check_due = update_check::network_check_due(
             config.editor.check_for_updates,
             state.last_update_check,
             now,
@@ -684,10 +684,10 @@ impl App {
             last_disk_hash: initial_disk_hash,
             latest_release: None,
             release_check_in_flight: false,
-            startup_update_check_due,
+            update_check_due,
             syntax_warm_generation,
             pending_update_notice: None,
-            update_check_is_startup: false,
+            update_check_is_automatic: false,
             startup_tip_due,
             tip_deadline: None,
             startup_anchor: None,
@@ -824,6 +824,10 @@ impl App {
                     self.needs_draw = true;
                 }
                 continue;
+            }
+
+            if update_notice::counts_as_use(&event) {
+                self.rearm_update_check(update_check::now_unix());
             }
 
             if !self.modal_stack.is_empty() {

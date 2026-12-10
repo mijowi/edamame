@@ -941,7 +941,7 @@ impl<'a> StatefulWidget for WelcomeView<'a> {
             body_x,
             y,
             body_w,
-            "Check GitHub for a new release at startup",
+            "Check GitHub daily for a new release",
             muted_style,
             self.theme,
         );

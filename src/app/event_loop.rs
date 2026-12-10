@@ -241,7 +241,7 @@ impl App {
         self.tick_section_jump();
         self.tick_diff_advance();
         self.tick_search_advance();
-        self.spawn_startup_update_check();
+        self.spawn_automatic_update_check();
         self.tick_update_notice();
         // After the update notice: a tip yields to an update, and reads whether one is pending.
         self.tick_daily_tip();

@@ -339,7 +339,7 @@ pub(super) fn build_rows() -> Vec<RowDef> {
         },
         RowDef {
             label: LABEL_CHECK_UPDATES,
-            description: Some("\nCheck GitHub for a new release at startup, once a day"),
+            description: Some("\nCheck GitHub daily for a new release"),
             describe: None,
             kind: RowKind {
                 focusable: true,

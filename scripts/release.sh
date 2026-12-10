@@ -441,6 +441,10 @@ cmd_verify() {
             grep -qxF "$archive" <<<"$assets" || return 1
         done
     }
+    # Reads the API, not the download URL, so verifying doesn't add to the usage count.
+    release_has_update_file() {
+        gh release view "$tag" --json assets --jq '.assets[].name' | grep -xF update.json
+    }
     release_run_succeeded() {
         local sha run
         sha=$(git rev-parse "$tag^{commit}") || return 1
@@ -464,6 +468,7 @@ cmd_verify() {
 
     step "Verifying $tag"
     check "GitHub release $tag has every archive dist plans" release_has_archives
+    check "GitHub release $tag has update.json" release_has_update_file
     check "release workflow succeeded (a crates.io job failure counts if crates.io has $version)" \
         release_run_succeeded
     check "Homebrew formula is at $version" tap_formula_updated

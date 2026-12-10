@@ -81,11 +81,14 @@ cargo test --test renderer              # one integration file (ui, editing,
 cargo test --test watcher -- --ignored  # the watcher tests that need live
 cargo test --lib -- --ignored watcher:: #   inotify / FSEvents (see below)
 cargo insta review                      # review / accept updated snapshots
+python3 scripts/usage-stats-test.py     # the usage-stats script's tests (CI's Scripts job)
 ```
 
 **Use `--no-fail-fast`.** Plain `cargo test` stops at the first failing *target*, so a lib-target failure aborts the run before `tests/` is built — every integration test silently goes unrun while the summary still looks real.
 
 **A test that waits on an OS-delivered event is `#[ignore]`d, not expected to fail.** Four watcher tests — two in `watcher::file_watcher`, two in `tests/watcher.rs` — assert on a live inotify / FSEvents notification, which a sandbox typically withholds. They carry `#[ignore = "requires live filesystem notifications (inotify/FSEvents)"]`, so a bare `cargo test` is both green *and* honest wherever the stream is missing, and a downstream packager needs no hand-maintained skip list. The remaining watcher coverage is unconditional because none of it needs the stream. CI spends the ignored half on the Linux and macOS runners, which do deliver — run the same two commands locally before touching the watcher. Keep that step *filtered*: the crate's other `#[ignore]`d tests want system fonts and a live mermaid renderer, and a bare `--ignored` would drag them in.
+
+**A test that needs an external tool skips without it, unless CI requires it.** The `update.json` script test (`update_check::parse`) returns early when `jq` is missing, for the same packager reason; CI's test jobs set `EDAMAME_REQUIRE_JQ=1`, which turns that skip into a failure so CI can't lose the test unnoticed.
 
 **Test frameworks:** `insta` (snapshots), `proptest` (`tests/source_map.rs`), `tempfile`, `ratatui::backend::TestBackend` (headless widget rendering).
 
@@ -119,8 +122,8 @@ src/
                     #   history), pointer.rs
     update_check.rs / update_check/  # fetch.rs (the only network half: one worker,
                     #   one GET), parse.rs (tag_name + release body; bounds the
-                    #   notes), policy.rs (pure: interval_elapsed — the daily gate
-                    #   shared with the tip — plus network_check_due / notice_due),
+                    #   notes), policy.rs (pure: interval_elapsed — the tip's daily
+                    #   gate — plus network_check_due / notice_due),
                     #   status.rs (ReleaseInfo / ReleaseStatus; version comparison)
     update_notice.rs  # spawn / route / deferred-push orchestration; owns
                     #   save_state_bookkeeping (shared by post_upgrade + tip_notice)
@@ -338,6 +341,9 @@ scripts/bench-compare.sh  # bench a base ref (default develop) and the current t
 scripts/release.sh  # the release procedure as resumable stages (prepare / bench / push /
                     #   release / verify); see docs/dev/releasing.md
 
+scripts/update-json.sh, usage-stats.py  # the release's update.json; the `stats` branch's
+                    #   CSV, chart and README (tests: usage-stats-test.py); see docs/dev/usage-stats.md
+
 config/             # config.toml (annotated reference, written on first run),
                     #   keybindings.toml, export/default.css
 
@@ -404,6 +410,7 @@ These decisions are easy to break if you don't know they exist. Each subsystem's
 - [Unified UI controls](docs/dev/ui-controls.md) — the one control family — toggles, pills, buttons, text inputs — and shared focus language
 - [Modals, overlays, and the keybinds editor](docs/dev/modals.md) — the modal/overlay system, footer wrapping, scrolling, and the draft-keymap editor
 - [Update check](docs/dev/update-check.md) — the GitHub release check: one fetch, one cache, five states, three entry points
+- [Usage stats](docs/dev/usage-stats.md) — the daily-use estimate from GitHub's download count for `update.json`, and the `stats` branch
 - [Post-upgrade notice](docs/dev/post-upgrade.md) — the one-time notice driven from the bundled CHANGELOG, distinct from the update check
 - [Machine state (`state.toml`)](docs/dev/machine-state.md) — the machine-written bookkeeping file, its data-dir home, and the one-time migration out of `config.toml`
 - [Images, diagrams, and export](docs/dev/media-export.md) — the image decode/encode workers, protocol quirks, Mermaid, and HTML/custom export

@@ -48,6 +48,7 @@ The release commit is made on `develop` and fast-forwarded onto `main`, so `main
 
 6. **`scripts/release.sh verify`** checks the published release:
    - the GitHub release has every archive `dist plan` lists for the tag;
+   - it has `update.json`, the file the daily update check downloads ([usage-stats.md](usage-stats.md));
    - the release workflow succeeded (as in `release`, a failure confined to the crates.io job passes once crates.io lists the version);
    - the tap's formula is at the new version;
    - crates.io lists the version;
@@ -105,5 +106,5 @@ Run `dist plan --tag "v$VERSION"` and `cargo publish --dry-run --locked` before 
 
 - **Custom publish job permissions.** `dist` grants a custom publish job `id-token` + `packages: write` by default, and a called workflow cannot receive more than its caller passes. `github-custom-job-permissions` in `dist-workspace.toml` replaces that with `contents: read` (the checkout) + `id-token: write` (the OIDC exchange). Changing either side means running `dist generate`.
 - `aarch64-unknown-linux-gnu` is cross-compiled by `dist` (musl-cross container). The Linux targets build on `ubuntu-22.04`, which sets the glibc floor; the `-musl` target has none.
-- **Dependabot must not touch `release.yml`**, or `dist plan` fails on the drift (PR #18). `dependabot.yml` has no file-level exclusion, so the three actions that file uses are ignored wholesale; `release.yml` gets them only by re-running `dist init`. **`actions/checkout` is also used by `ci.yml`, `audit.yml` and `publish-crates.yml`, so it must be bumped there by hand.**
+- **Dependabot must not touch `release.yml`**, or `dist plan` fails on the drift (PR #18). `dependabot.yml` has no file-level exclusion, so the three actions that file uses are ignored wholesale; `release.yml` gets them only by re-running `dist init`. **`actions/checkout` is also used by `ci.yml`, `audit.yml`, `publish-crates.yml`, `trailers.yml` and `usage-stats.yml`, so it must be bumped there by hand.**
 - **The MSRV pin is not an action version.** `ci.yml` uses `dtolnay/rust-toolchain@stable` with `toolchain: "1.90"` as an input, because Dependabot rewrites a version in the ref (`@1.90` → `@1.100`), silently turning the MSRV job into a latest-stable check. Don't put a Rust version back in the ref.

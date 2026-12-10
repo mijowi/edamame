@@ -28,3 +28,8 @@ publish-jobs = ["homebrew", "./publish-crates"]
 github-custom-job-permissions = { "publish-crates" = { contents = "read", id-token = "write" } }
 # Whether to install an updater program
 install-updater = false
+
+# The file the daily update check downloads (docs/dev/usage-stats.md)
+[[dist.extra-artifacts]]
+artifacts = ["update.json"]
+build = ["scripts/update-json.sh"]

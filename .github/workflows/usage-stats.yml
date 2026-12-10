@@ -1,0 +1,51 @@
+name: Usage stats
+
+# Records the download count of each release's update.json on the `stats` branch, and redraws
+# the chart there.  GitHub keeps only the current total, so the history is what this saves.
+# See docs/dev/usage-stats.md.
+on:
+  schedule:
+    # Just after midnight UTC, so each run closes out a UTC day.  Off the hour because GitHub
+    # delays the popular slots.  Scheduled workflows run only from the default branch, `main`.
+    - cron: '7 0 * * *'
+  workflow_dispatch:
+
+concurrency:
+  group: usage-stats
+
+permissions:
+  contents: write
+
+jobs:
+  record:
+    # A fork has no use for this, and would be counting its own releases.
+    if: github.repository == 'mijowi/edamame'
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check out the stats branch
+        # Created on the first run, as an orphan.  `ls-remote --exit-code` says 2 for "no such
+        # branch"; anything else is a failure, not a reason to start the history over.
+        run: |
+          status=0
+          git ls-remote --exit-code --heads origin refs/heads/stats || status=$?
+          case $status in
+            0) git fetch --depth=1 origin stats && git worktree add -B stats ../stats FETCH_HEAD ;;
+            2) git worktree add --orphan -b stats ../stats ;;
+            *) exit "$status" ;;
+          esac
+      - name: Record and redraw
+        run: |
+          gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/releases?per_page=100" >"$RUNNER_TEMP/releases.json"
+          scripts/usage-stats.py ../stats <"$RUNNER_TEMP/releases.json"
+      - name: Commit
+        working-directory: ../stats
+        run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add -A
+          git diff --cached --quiet && exit 0
+          git commit -m "Usage stats for $(date -u +%F)"
+          git push origin stats

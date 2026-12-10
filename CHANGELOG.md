@@ -8,6 +8,10 @@ Contributors: see [docs/dev/releasing.md](docs/dev/releasing.md) for how these n
 
 ## [Unreleased]
 
+### Changed
+
+- The daily update check now downloads the latest release's version number and its changelog entry from GitHub to see if a new version exists. We use this download count to roughly estimate how many people use edamame. Turning off **Check for updates** opts you out.
+
 ## [0.1.9] - 2026-12-05
 
 ### Added
