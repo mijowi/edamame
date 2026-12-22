@@ -8,13 +8,23 @@ Contributors: see [docs/dev/releasing.md](docs/dev/releasing.md) for how these n
 
 ## [Unreleased]
 
+### Added
+
+- `Shift-PageUp` / `Shift-PageDown` extend the selection by a page.
+- `Shift`+click extends the selection to where you click, and holding the button and dragging keeps extending it. `Alt`+click does the same, for terminals such as foot that keep `Shift` with the mouse for their own text selection.
+
 ### Changed
 
+- In terminals that allow it, `Shift`+drag now selects text in edamame instead of using the terminal's own selection.
 - The daily update check now downloads the latest release's version number and its changelog entry from GitHub to see if a new version exists. We use this download count to roughly estimate how many people use edamame. Turning off **Check for updates** opts you out.
 
 ### Fixed
 
 - With line numbers on, text could wrap at the wrong place and clicks could land one character off in some documents.
+- Undo and redo now clear the selection. Before, it stayed at its old position, which could be over different text.
+- In Raw mode, clicking a line below an image now places the cursor on that line. Before, it could jump to the image's line.
+- Dragging a selection onto an image now includes the image.
+- In Preview, a selection stays on its text when a section above it expands or collapses, or an image above it loads.
 
 ## [0.1.9] - 2026-12-05
 

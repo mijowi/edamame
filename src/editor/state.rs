@@ -1082,6 +1082,9 @@ impl EditorState {
             self.figure_hold,
         );
         let replaced = std::mem::replace(&mut self.parsed, parsed);
+        self.visual_selection = self
+            .visual_selection
+            .and_then(|sel| sel.rebased(&replaced, &self.parsed));
         self.parsed_reflow = reflow_paragraphs;
         self.parsed_version = self.parsed_version.wrapping_add(1);
         self.parsed_dirty = false;

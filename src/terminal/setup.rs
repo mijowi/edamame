@@ -8,6 +8,7 @@ use crossterm::{
         PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
     },
     execute,
+    style::Print,
     terminal::{disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen},
 };
 use ratatui::{backend::CrosstermBackend, Terminal};
@@ -60,17 +61,32 @@ pub fn setup() -> Result<TerminalSetup> {
     })
 }
 
+/// XTSHIFTESCAPE: ask the terminal to report Shift+mouse to us rather than keep it for its own
+/// selection, so Shift+click can extend ours.  Advisory: a terminal may ignore it (foot does),
+/// which is why Alt works too (see `input::mouse::extends_selection`).
+const REQUEST_SHIFT_MOUSE: &str = "\x1b[>1s";
+/// Give Shift+mouse back to the terminal.
+const RELEASE_SHIFT_MOUSE: &str = "\x1b[>0s";
+
 /// Enable xterm mouse reporting.  Gated on `capabilities.mouse` by the caller:
 /// on `TERM=linux` / `TERM=dumb` the escape bytes would be echoed as literal
 /// output.
 pub fn enable_mouse() -> Result<()> {
-    execute!(std::io::stdout(), EnableMouseCapture)?;
+    execute!(
+        std::io::stdout(),
+        EnableMouseCapture,
+        Print(REQUEST_SHIFT_MOUSE)
+    )?;
     Ok(())
 }
 
 /// Disable mouse capture, so the terminal never keeps reporting after exit.
 pub fn disable_mouse() {
-    let _ = execute!(std::io::stdout(), DisableMouseCapture);
+    let _ = execute!(
+        std::io::stdout(),
+        Print(RELEASE_SHIFT_MOUSE),
+        DisableMouseCapture
+    );
 }
 
 /// Supported pointer shapes for [`set_pointer_shape`].  Modern OSC 22 terminals
@@ -133,7 +149,7 @@ pub fn re_enter(mouse: bool, keyboard_enhancement: bool) -> Result<()> {
         );
     }
     if mouse {
-        let _ = execute!(stdout, EnableMouseCapture);
+        let _ = execute!(stdout, EnableMouseCapture, Print(REQUEST_SHIFT_MOUSE));
     }
     Ok(())
 }

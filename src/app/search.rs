@@ -214,6 +214,8 @@ impl App {
             | Action::SelectRight
             | Action::SelectUp
             | Action::SelectDown
+            | Action::SelectPageUp
+            | Action::SelectPageDown
             | Action::SelectAll => {
                 self.cancel_search_advance();
                 crate::editor::edit_ops::apply(&mut self.editor, action, doc_height, doc_width);

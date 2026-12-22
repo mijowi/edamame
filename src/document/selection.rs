@@ -1,6 +1,6 @@
 use ratatui::text::Line;
 
-use crate::document::Buffer;
+use crate::document::{Buffer, ParsedDoc};
 use crate::markdown::table_layout::char_cells;
 
 /// A text selection as two char offsets; the selected range is `min..max` of the two.
@@ -76,6 +76,43 @@ impl VisualSelection {
 
     pub fn is_empty(&self) -> bool {
         self.anchor == self.active
+    }
+
+    /// The same selection after a re-render of unchanged source moved its rows (a `<details>`
+    /// toggle, an image's decoded height, a table re-wrapping).  `None` when either end's row is
+    /// now hidden or reads differently, or when the source itself changed.
+    pub fn rebased(self, old: &ParsedDoc, new: &ParsedDoc) -> Option<Self> {
+        if old.source() != new.source() {
+            return None;
+        }
+        // Blocks come from the source alone, so a block and a row within it name the same text in
+        // both layouts.
+        let rebase = |(line, col): (usize, usize)| {
+            let block = old.source_map.block_for_rendered_line(line)?;
+            let row = line.checked_sub(old.source_map.rendered_lines_for_block(block).start)?;
+            let rows = new.source_map.rendered_lines_for_block(block);
+            let moved = rows.start + row;
+            let text = |doc: &ParsedDoc, idx: usize| {
+                let line = doc.lines.get(idx)?;
+                Some(line.spans.iter().map(|s| &*s.content).collect::<String>())
+            };
+            let same = rows.contains(&moved) && text(old, line)? == text(new, moved)?;
+            same.then_some((moved, col))
+        };
+        let anchor = rebase(self.anchor)?;
+        let band = self.band.map(|b| CellBand {
+            // The band's rows are the anchor's table row, so they moved with it.
+            lines: (
+                (b.lines.0 + anchor.0).saturating_sub(self.anchor.0),
+                (b.lines.1 + anchor.0).saturating_sub(self.anchor.0),
+            ),
+            ..b
+        });
+        Some(Self {
+            anchor,
+            active: rebase(self.active)?,
+            band,
+        })
     }
 }
 

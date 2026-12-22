@@ -4385,3 +4385,404 @@ fn a_striped_nested_table_splits_its_rows_at_the_stripes() {
         assert!(snaps[0].bottom_border_row.is_some(), "{src:?}");
     }
 }
+
+// ── Extending a selection with Shift / Alt + click ──────────────────────────
+
+fn extend_click(col: u16, row: u16) -> MouseAction {
+    MouseAction::Click {
+        col,
+        row,
+        modifiers: KeyModifiers::SHIFT,
+    }
+}
+
+/// Apply each action in turn against one drag target, as the app does.
+fn extend_gesture(st: &mut EditorState, actions: &[MouseAction]) {
+    let mut target: Option<mouse_ops::DragTarget> = None;
+    for action in actions {
+        mouse_ops::apply(st, *action, &mut target, &[], VP, VW);
+    }
+}
+
+fn selected_text(st: &EditorState) -> String {
+    st.selection.expect("selection").selected_text(&st.buffer)
+}
+
+#[test]
+fn extending_click_selects_from_the_cursor_then_moves_the_same_anchor() {
+    for mode in [Mode::Rendered, Mode::Raw] {
+        for modifiers in [KeyModifiers::SHIFT, KeyModifiers::ALT] {
+            let mut st = state("alpha beta\n\ngamma delta\n");
+            st.mode = mode;
+            let extend = |col, row| MouseAction::Click {
+                col,
+                row,
+                modifiers,
+            };
+            extend_gesture(&mut st, &[click(6, 0), MouseAction::Release]);
+            extend_gesture(&mut st, &[extend(5, 2), MouseAction::Release]);
+            assert_eq!(selected_text(&st), "beta\n\ngamma");
+            assert_eq!(st.cursor.offset, st.selection.unwrap().active);
+
+            // Back across the anchor: the anchor holds, the direction flips.
+            extend_gesture(&mut st, &[extend(0, 0), MouseAction::Release]);
+            assert_eq!(selected_text(&st), "alpha ");
+            assert_eq!(st.selection.unwrap().anchor, 6);
+            assert!(!st.drag_in_progress);
+        }
+    }
+}
+
+#[test]
+fn extending_press_keeps_extending_as_it_drags() {
+    let mut st = state("alpha beta gamma\n");
+    st.mode = Mode::Rendered;
+    extend_gesture(&mut st, &[click(0, 0), MouseAction::Release]);
+    extend_gesture(
+        &mut st,
+        &[
+            extend_click(5, 0),
+            MouseAction::Drag { col: 10, row: 0 },
+            MouseAction::Release,
+        ],
+    );
+    assert_eq!(selected_text(&st), "alpha beta");
+}
+
+#[test]
+fn extending_click_does_not_toggle_a_checkbox() {
+    let mut st = state("intro\n\n- [ ] todo\n");
+    st.mode = Mode::Rendered;
+    extend_gesture(&mut st, &[click(0, 0), MouseAction::Release]);
+    extend_gesture(&mut st, &[extend_click(3, 2), MouseAction::Release]);
+    assert!(st.contents().contains("[ ]"));
+    assert!(selected_text(&st).starts_with("intro\n\n"));
+}
+
+#[test]
+fn extending_click_stays_in_the_cell_only_within_the_table() {
+    let src = "| aaa | bbb |\n|---|---|\n| ccc | ddd |\n\nafter\n";
+    let after_row = state(src).parsed.lines.len() as u16;
+    let mut st = state(src);
+    st.mode = Mode::Rendered;
+    let cell = src.find("ccc").unwrap();
+    st.cursor.offset = cell;
+    st.update_cursor_block();
+
+    // Onto the neighboring cell: clamped to the cell the selection began in.
+    let row = (0..after_row)
+        .find(|r| {
+            st.parsed.lines[*r as usize]
+                .spans
+                .iter()
+                .any(|s| s.content.contains("ddd"))
+        })
+        .expect("data row");
+    extend_gesture(&mut st, &[extend_click(10, row), MouseAction::Release]);
+    assert!(!selected_text(&st).contains('|'), "{}", selected_text(&st));
+
+    // Past the table: free to leave it.
+    let para = (0..after_row)
+        .find(|r| {
+            st.parsed.lines[*r as usize]
+                .spans
+                .iter()
+                .any(|s| s.content.contains("after"))
+        })
+        .expect("paragraph row");
+    extend_gesture(&mut st, &[extend_click(5, para), MouseAction::Release]);
+    assert_eq!(selected_text(&st), "ccc | ddd |\n\nafter");
+}
+
+#[test]
+fn preview_extending_click_selects_from_the_last_click() {
+    let mut st = state("alpha *beta*\n\ngamma delta\n");
+    extend_gesture(&mut st, &[click(6, 0), MouseAction::Release]);
+    extend_gesture(&mut st, &[extend_click(5, 2), MouseAction::Release]);
+    assert_eq!(st.mode, Mode::Preview);
+    let copy = |st: &EditorState| {
+        mouse_ops::visual_selection_to_rendered_text(st.visual_selection.unwrap(), &st.parsed.lines)
+    };
+    assert_eq!(copy(&st), "beta\n\ngamma");
+    extend_gesture(&mut st, &[extend_click(0, 0), MouseAction::Release]);
+    assert_eq!(copy(&st), "alpha ");
+}
+
+#[test]
+fn preview_extending_click_with_no_anchor_starts_one() {
+    let mut st = state("alpha beta\n");
+    extend_gesture(&mut st, &[extend_click(6, 0), MouseAction::Release]);
+    assert!(st.visual_selection.expect("anchor").is_empty());
+    extend_gesture(&mut st, &[extend_click(10, 0), MouseAction::Release]);
+    assert_eq!(st.visual_selection.unwrap().range(), ((0, 6), (0, 10)));
+}
+
+#[test]
+fn preview_copy_after_a_plain_click_still_copies_the_top_line() {
+    let mut st = state("alpha\n\nbeta\n");
+    extend_gesture(&mut st, &[click(2, 2), MouseAction::Release]);
+    edit_ops::apply(&mut st, Action::Copy, VP, VW);
+    assert_eq!(st.kill_ring, "alpha");
+}
+
+#[test]
+fn preview_extending_click_can_leave_a_table() {
+    let mut st = state("| aaa | bbb |\n|---|---|\n| ccc | ddd |\n\nafter\n");
+    let row_of = |st: &EditorState, text: &str| {
+        st.parsed
+            .lines
+            .iter()
+            .position(|l| l.spans.iter().any(|s| s.content.contains(text)))
+            .expect("row") as u16
+    };
+    let (cell, para) = (row_of(&st, "ccc"), row_of(&st, "after"));
+    extend_gesture(&mut st, &[click(3, cell), MouseAction::Release]);
+    extend_gesture(&mut st, &[extend_click(10, cell), MouseAction::Release]);
+    assert!(st.visual_selection.unwrap().band.is_some());
+    extend_gesture(&mut st, &[extend_click(5, para), MouseAction::Release]);
+    let vs = st.visual_selection.unwrap();
+    assert_eq!((vs.band, vs.active), (None, (para as usize, 5)));
+}
+
+#[test]
+fn extending_click_on_an_image_includes_it_from_either_side() {
+    let src = "before\n\n![alt](pic.png)\n\nafter\n";
+    for (from, expected) in [
+        ("before", "before\n\n![alt](pic.png)"),
+        ("after", "![alt](pic.png)\n\n"),
+    ] {
+        let mut st = state(src);
+        st.mode = Mode::Rendered;
+        st.cursor.offset = src.find(from).unwrap();
+        st.update_cursor_block();
+        let row = st.parsed.image_blocks[0].rows.start as u16;
+        extend_gesture(&mut st, &[extend_click(2, row), MouseAction::Release]);
+        assert_eq!(selected_text(&st), expected, "from {from}");
+    }
+}
+
+#[test]
+fn extending_click_after_undo_or_redo_starts_from_the_cursor() {
+    for mode in [Mode::Rendered, Mode::Raw] {
+        let mut st = state("ab\n");
+        st.mode = mode;
+        st.cursor.offset = 2;
+        st.update_cursor_block();
+        edit_ops::paste_text(&mut st, " pasted text", VP, VW);
+        for action in [Action::Undo, Action::Redo] {
+            edit_ops::apply(&mut st, Action::SelectLeft, VP, VW);
+            edit_ops::apply(&mut st, action, VP, VW);
+            assert_eq!(st.selection, None);
+            let cursor = st.cursor.offset;
+            extend_gesture(
+                &mut st,
+                &[
+                    extend_click(0, 0),
+                    MouseAction::Drag { col: 1, row: 0 },
+                    MouseAction::Release,
+                ],
+            );
+            assert_eq!(st.selection.unwrap().range(), (1, cursor));
+        }
+    }
+}
+
+#[test]
+fn extending_click_clamps_an_anchor_past_the_end() {
+    for mode in [Mode::Rendered, Mode::Raw] {
+        let mut st = state("ab\n");
+        st.mode = mode;
+        st.selection = Some(edamame::document::Selection {
+            anchor: 99,
+            active: 0,
+        });
+        extend_gesture(
+            &mut st,
+            &[
+                extend_click(0, 0),
+                MouseAction::Drag { col: 1, row: 0 },
+                MouseAction::Release,
+            ],
+        );
+        assert_eq!(st.selection.unwrap().range(), (1, 3));
+    }
+}
+
+fn rendered_row(st: &EditorState, text: &str) -> u16 {
+    st.parsed
+        .lines
+        .iter()
+        .position(|l| l.spans.iter().any(|s| s.content.contains(text)))
+        .expect("row") as u16
+}
+
+fn preview_copy(st: &EditorState) -> String {
+    let sel = st.visual_selection.expect("selection");
+    mouse_ops::visual_selection_to_rendered_text(sel, &st.parsed.lines)
+}
+
+#[test]
+fn preview_anchor_follows_its_text_when_a_section_above_toggles() {
+    let mut st =
+        state("<details>\n<summary>Sum</summary>\n\nbody\n\n</details>\n\ntarget\n\nlast\n");
+    let target = rendered_row(&st, "target");
+    extend_gesture(&mut st, &[click(0, target), MouseAction::Release]);
+    // Expand, then collapse again: the anchor moves down and back up.
+    for _ in 0..2 {
+        let summary = rendered_row(&st, "Sum");
+        extend_gesture(&mut st, &[click(0, summary), MouseAction::Release]);
+        let anchor = st.visual_selection.expect("anchor").anchor;
+        assert_eq!(anchor, (rendered_row(&st, "target") as usize, 0));
+    }
+    let last = rendered_row(&st, "last");
+    extend_gesture(&mut st, &[extend_click(4, last), MouseAction::Release]);
+    assert_eq!(preview_copy(&st), "target\n\nlast");
+}
+
+#[test]
+fn preview_anchor_inside_a_section_is_dropped_when_it_collapses() {
+    let mut st = state("<details open>\n<summary>Sum</summary>\n\nbody\n\n</details>\n\ntarget\n");
+    let body = rendered_row(&st, "body");
+    extend_gesture(&mut st, &[click(2, body), MouseAction::Release]);
+    assert!(st.visual_selection.is_some());
+    let summary = rendered_row(&st, "Sum");
+    extend_gesture(&mut st, &[click(0, summary), MouseAction::Release]);
+    assert_eq!(st.visual_selection, None);
+}
+
+#[test]
+fn preview_cell_selection_moves_with_its_table() {
+    let mut st = state(
+        "<details>\n<summary>Sum</summary>\n\nbody\n\n</details>\n\n| aaa | bbb |\n|---|---|\n| ccc | ddd |\n",
+    );
+    let cell = rendered_row(&st, "ccc");
+    extend_gesture(&mut st, &[click(2, cell), MouseAction::Release]);
+    extend_gesture(&mut st, &[extend_click(5, cell), MouseAction::Release]);
+    let before = preview_copy(&st);
+    assert_eq!(before, "ccc");
+    let summary = rendered_row(&st, "Sum");
+    extend_gesture(&mut st, &[click(0, summary), MouseAction::Release]);
+    let moved = rendered_row(&st, "ccc") as usize;
+    assert_ne!(moved, cell as usize);
+    let band = st.visual_selection.unwrap().band.expect("band");
+    assert_eq!(band.lines, (moved, moved));
+    assert_eq!(preview_copy(&st), before);
+}
+
+#[test]
+fn preview_extending_click_never_follows_a_link_or_toggles_a_section() {
+    let src = "intro\n\n[docs](https://example.com)\n\n<details>\n<summary>Sum</summary>\n\nbody\n\n</details>\n";
+    for target in ["docs", "Sum"] {
+        for anchored in [false, true] {
+            let mut st = state(src);
+            let rows = st.parsed.lines.len();
+            if anchored {
+                extend_gesture(&mut st, &[click(0, 0), MouseAction::Release]);
+            }
+            let row = rendered_row(&st, target);
+            extend_gesture(&mut st, &[extend_click(1, row), MouseAction::Release]);
+            assert!(st.pending_link_follow.is_none(), "{target} {anchored}");
+            assert_eq!(st.parsed.lines.len(), rows, "{target} {anchored}");
+            let sel = st.visual_selection.expect("anchor");
+            assert_eq!(sel.active, (row as usize, 1));
+            assert_eq!(sel.is_empty(), !anchored);
+        }
+    }
+}
+
+#[test]
+fn extending_click_does_not_follow_a_link() {
+    for mode in [Mode::Rendered, Mode::Raw] {
+        let mut st = state("intro\n\n[docs](https://example.com)\n");
+        st.mode = mode;
+        extend_gesture(&mut st, &[click(0, 0), MouseAction::Release]);
+        extend_gesture(&mut st, &[extend_click(2, 2), MouseAction::Release]);
+        assert!(st.pending_link_follow.is_none());
+        assert!(selected_text(&st).starts_with("intro\n\n["));
+    }
+}
+
+#[test]
+fn extending_click_does_not_toggle_a_section_in_the_editing_modes() {
+    let src = "intro\n\n<details>\n<summary>Sum</summary>\n\nbody\n\n</details>\n";
+    for mode in [Mode::Rendered, Mode::Raw] {
+        let mut st = state(src);
+        st.mode = mode;
+        let rows = st.parsed.lines.len();
+        // Raw rows are source lines; the summary is on the fourth.
+        let row = match mode {
+            Mode::Raw => 3,
+            _ => rendered_row(&st, "Sum"),
+        };
+        extend_gesture(&mut st, &[click(0, 0), MouseAction::Release]);
+        extend_gesture(&mut st, &[extend_click(2, row), MouseAction::Release]);
+        assert_eq!(st.parsed.lines.len(), rows, "{mode:?}");
+        let text = selected_text(&st);
+        assert!(text.starts_with("intro\n\n"), "{mode:?}: {text:?}");
+    }
+}
+
+#[test]
+fn extending_click_reaches_a_second_table_in_the_same_block() {
+    let src = "- item\n\n  | aaa | bbb |\n  |---|---|\n  | ccc | ddd |\n\n  middle\n\n  | eee | fff |\n  |---|---|\n  | ggg | hhh |\n";
+    for mode in [Mode::Preview, Mode::Rendered] {
+        let mut st = state(src);
+        st.mode = mode;
+        let (first, second) = (rendered_row(&st, "ccc"), rendered_row(&st, "ggg"));
+        extend_gesture(&mut st, &[click(5, first), MouseAction::Release]);
+        extend_gesture(&mut st, &[extend_click(7, second), MouseAction::Release]);
+        let text = match mode {
+            Mode::Preview => {
+                assert_eq!(st.visual_selection.unwrap().band, None);
+                preview_copy(&st)
+            }
+            _ => selected_text(&st),
+        };
+        assert!(text.contains("middle"), "{mode:?}: {text:?}");
+
+        // Within one of them it still stays in the anchor's cell.
+        extend_gesture(&mut st, &[click(5, second), MouseAction::Release]);
+        extend_gesture(&mut st, &[extend_click(12, second), MouseAction::Release]);
+        let text = match mode {
+            Mode::Preview => preview_copy(&st),
+            _ => selected_text(&st),
+        };
+        assert!(!text.contains('h'), "{mode:?}: {text:?}");
+    }
+}
+
+#[test]
+fn dragging_over_an_image_keeps_it_selected() {
+    let src = "before\n\n![alt](pic.png)\n\nafter\n";
+    let mut st = state(src);
+    st.mode = Mode::Rendered;
+    let row = st.parsed.image_blocks[0].rows.start as u16;
+    for press in [extend_click(2, row), click(0, 0)] {
+        st.selection = None;
+        st.cursor.offset = 0;
+        st.update_cursor_block();
+        extend_gesture(
+            &mut st,
+            &[
+                press,
+                MouseAction::Drag { col: 3, row },
+                MouseAction::Drag {
+                    col: 4,
+                    row: row + 1,
+                },
+                MouseAction::Release,
+            ],
+        );
+        assert_eq!(selected_text(&st), "before\n\n![alt](pic.png)", "{press:?}");
+    }
+}
+
+#[test]
+fn raw_clicks_below_an_image_land_on_the_clicked_line() {
+    for press in [click(2, 4), extend_click(2, 4)] {
+        let mut st = state("before\n\n![alt](pic.png)\n\nafter\n");
+        st.mode = Mode::Raw;
+        extend_gesture(&mut st, &[press, MouseAction::Release]);
+        assert_eq!(st.cursor.offset, st.buffer.line_to_char(4) + 2, "{press:?}");
+    }
+}

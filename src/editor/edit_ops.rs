@@ -288,6 +288,12 @@ pub fn apply(
                 active: state.cursor.offset,
             });
         }
+        Action::SelectPageUp => {
+            select_page(state, /*down=*/ false, viewport_height, viewport_width);
+        }
+        Action::SelectPageDown => {
+            select_page(state, /*down=*/ true, viewport_height, viewport_width);
+        }
         Action::SelectAll => {
             if state.mode == Mode::Preview {
                 // Preview selects rendered text, so span the whole rendered line list.
@@ -463,6 +469,8 @@ pub fn apply(
         Action::Undo => {
             if let Some(offset) = state.history.undo(&mut state.buffer) {
                 state.cursor.offset = offset.min(state.buffer.len_chars());
+                // Its offsets are into the text just replaced.
+                state.selection = None;
                 state.refresh_parsed();
                 // Before the scroll below: an undo may land in a collapsed section.
                 state.expand_details_at_cursor();
@@ -473,6 +481,7 @@ pub fn apply(
         Action::Redo => {
             if let Some(offset) = state.history.redo(&mut state.buffer) {
                 state.cursor.offset = offset.min(state.buffer.len_chars());
+                state.selection = None;
                 state.refresh_parsed();
                 state.expand_details_at_cursor();
                 state.ensure_cursor_visible(viewport_height, viewport_width);
@@ -484,7 +493,8 @@ pub fn apply(
             // Preview selects rendered characters (no Markdown markers); the editing modes
             // select raw buffer text.  Copy whichever the user actually sees.
             let text = if state.mode == Mode::Preview {
-                if let Some(vs) = state.visual_selection {
+                // An empty one is only the anchor a click left behind.
+                if let Some(vs) = state.visual_selection.filter(|vs| !vs.is_empty()) {
                     crate::editor::mouse_ops::visual_selection_to_rendered_text(
                         vs,
                         &state.parsed.lines,
@@ -702,6 +712,53 @@ fn enter_edit_if_preview(state: &mut EditorState, viewport_height: usize, viewpo
         state.mode = Mode::Rendered;
         state.visual_selection = None;
     }
+}
+
+/// Extend the selection by up to one viewport of visual rows.
+///
+/// Steps like the arrow keys do, so the preferred column, hidden blocks and collapsed `<details>`
+/// bodies are handled the same way, but measures the distance in visual rows: a page of wrapped
+/// paragraphs is far fewer buffer lines than rows.  A step that would overshoot the page is
+/// undone unless it is the only one, so no text is selected without having been on screen but a
+/// block taller than the viewport can still be crossed.
+fn select_page(state: &mut EditorState, down: bool, viewport_height: usize, viewport_width: usize) {
+    enter_edit_if_preview(state, viewport_height, viewport_width);
+    if state.mode == Mode::Preview {
+        // A read-only document stays in Preview, where a buffer selection would be invisible.
+        if down {
+            state.scroll_down(viewport_height, viewport_height);
+        } else {
+            state.scroll_up(viewport_height);
+        }
+        return;
+    }
+
+    let anchor = state
+        .selection
+        .map(|s| s.anchor)
+        .unwrap_or(state.cursor.offset);
+    let page = viewport_height.max(1);
+    let start_row = state.cursor_visual_row(viewport_width);
+    for step in 0..page {
+        let before = state.cursor;
+        state.move_cursor_line(down, state.visual_line_nav, viewport_width);
+        if state.cursor.offset == before.offset {
+            break;
+        }
+        let moved = state.cursor_visual_row(viewport_width).abs_diff(start_row);
+        if moved > page && step > 0 {
+            state.cursor = before;
+        }
+        if moved >= page {
+            break;
+        }
+    }
+    state.update_cursor_block();
+    state.ensure_cursor_visible(viewport_height, viewport_width);
+    state.selection = Some(Selection {
+        anchor,
+        active: state.cursor.offset,
+    });
 }
 
 /// Under visual-line nav, restate `preferred_col` in visual columns so subsequent vertical moves
@@ -1902,6 +1959,96 @@ mod tests {
             repeat_for_paste("ab", usize::MAX).is_none(),
             "overflow is refused too"
         );
+    }
+
+    fn rendered(text: &str) -> EditorState {
+        let mut state = EditorState::new(Buffer::from_str(text), theme());
+        state.mode = Mode::Rendered;
+        state.update_cursor_block();
+        state
+    }
+
+    fn selected(state: &EditorState) -> (usize, usize) {
+        let sel = state.selection.expect("selection");
+        assert_eq!(sel.active, state.cursor.offset, "active end is the cursor");
+        (sel.anchor, sel.active)
+    }
+
+    #[test]
+    fn select_page_extends_from_one_anchor_and_reverses() {
+        let text: String = (0..60).map(|i| format!("line {i:02}\n")).collect();
+        for mode in [Mode::Raw, Mode::Rendered] {
+            let mut state = rendered(&format!("```\n{text}```\n"));
+            state.mode = mode;
+            state.cursor.offset = state.buffer.line_to_char(5) + 3;
+            state.cursor.preferred_col = state.current_visual_col(80);
+            state.update_cursor_block();
+            let anchor = state.cursor.offset;
+
+            apply(&mut state, Action::SelectPageDown, 10, 80);
+            assert_eq!(
+                selected(&state),
+                (anchor, state.buffer.line_to_char(15) + 3)
+            );
+            apply(&mut state, Action::SelectPageDown, 10, 80);
+            assert_eq!(
+                selected(&state),
+                (anchor, state.buffer.line_to_char(25) + 3)
+            );
+            let row = state.cursor_visual_row(80);
+            assert!((state.scroll..state.scroll + 10).contains(&row));
+
+            for _ in 0..2 {
+                apply(&mut state, Action::SelectPageUp, 10, 80);
+            }
+            assert_eq!(selected(&state), (anchor, anchor));
+        }
+    }
+
+    #[test]
+    fn select_page_stops_at_the_document_ends() {
+        let mut state = rendered("one\n\ntwo\n\nthree");
+        apply(&mut state, Action::SelectPageDown, 24, 80);
+        assert_eq!(selected(&state), (0, state.buffer.len_chars()));
+        apply(&mut state, Action::SelectPageUp, 24, 80);
+        assert_eq!(state.cursor.offset, 0);
+    }
+
+    #[test]
+    fn select_page_measures_wrapped_rows_not_buffer_lines() {
+        // Each paragraph wraps to several rows, so ten buffer lines are far more than a page.
+        let para = "word ".repeat(30);
+        let text = format!("{para}\n\n").repeat(20);
+        for visual in [true, false] {
+            let mut state = rendered(&text);
+            state.visual_line_nav = visual;
+            apply(&mut state, Action::SelectPageDown, 10, 40);
+            let row = state.cursor_visual_row(40);
+            assert!((1..=10).contains(&row), "visual={visual}: moved {row} rows");
+        }
+    }
+
+    #[test]
+    fn select_page_crosses_a_paragraph_taller_than_the_page() {
+        let mut state = rendered(&format!("{}\n\nend\n", "word ".repeat(200)));
+        state.visual_line_nav = false;
+        apply(&mut state, Action::SelectPageDown, 5, 20);
+        assert!(
+            state.cursor.offset > 0,
+            "one long step still makes progress"
+        );
+    }
+
+    #[test]
+    fn select_page_only_scrolls_a_read_only_page() {
+        let mut state = rendered(&"para\n\n".repeat(50));
+        state.mode = Mode::Preview;
+        state.readonly = true;
+        apply(&mut state, Action::SelectPageDown, 10, 80);
+        assert_eq!((state.mode, state.scroll), (Mode::Preview, 10));
+        assert_eq!(state.selection, None);
+        apply(&mut state, Action::SelectPageUp, 10, 80);
+        assert_eq!(state.scroll, 0);
     }
 
     #[test]

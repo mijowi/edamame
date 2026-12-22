@@ -65,6 +65,8 @@ Note that **`Home` and `End` scroll the view; they do not move to line start/end
 | Key | Action |
 |---|---|
 | `Shift-↑` `Shift-↓` `Shift-←` `Shift-→` | Extend selection |
+| `Shift-PageUp` / `Shift-PageDown` | Extend selection by a page |
+| `Shift`+click *or* `Alt`+click | Extend selection to the click; drag to keep extending. Some terminals keep `Shift` for themselves — see [Terminal compatibility](terminal-compatibility.md#mouse). |
 | `Ctrl-A` | Select all |
 | `Ctrl-C` / `Ctrl-X` | Copy / cut (system clipboard) |
 | `Ctrl-V` | Paste (system clipboard) — or, when the clipboard holds a screenshot *and* no text, save the image beside the document and insert a reference to it. See [editing.md](editing.md#images). |

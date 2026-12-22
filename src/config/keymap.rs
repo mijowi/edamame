@@ -61,6 +61,8 @@ pub enum Action {
     SelectRight,
     SelectUp,
     SelectDown,
+    SelectPageUp,
+    SelectPageDown,
     SelectAll,
     // ── History ────────────────────────────────────────────────────
     Undo,
@@ -319,7 +321,7 @@ action_variants! {
     Cut, Copy, Paste,
     BoldSelection, ItalicizeSelection,
     InlineCodeSelection, StrikethroughSelection, HighlightSelection,
-    SelectLeft, SelectRight, SelectUp, SelectDown, SelectAll,
+    SelectLeft, SelectRight, SelectUp, SelectDown, SelectPageUp, SelectPageDown, SelectAll,
     Undo, Redo,
     Save, SaveAs, Open,
     EnterEditMode, ExitToPreview, ToggleRawMode, Quit,
@@ -801,11 +803,13 @@ impl KeyMap {
         bind!("escape", Action::ExitToPreview);
         bind!("ctrl+`", Action::ToggleRawMode);
 
-        // Selection — Shift+Arrow extends the selection.
+        // Selection — Shift+Arrow and Shift+Page extend the selection.
         bind!("shift+left", Action::SelectLeft);
         bind!("shift+right", Action::SelectRight);
         bind!("shift+up", Action::SelectUp);
         bind!("shift+down", Action::SelectDown);
+        bind!("shift+page_up", Action::SelectPageUp);
+        bind!("shift+page_down", Action::SelectPageDown);
 
         // List
         bind!("ctrl+space", Action::ToggleCheckbox);

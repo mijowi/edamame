@@ -17,12 +17,21 @@ pub const MULTI_CLICK_WINDOW: Duration = Duration::from_millis(400);
 /// Default lines per wheel tick, absent a `config.editor.mouse_scroll_lines` override.
 pub const DEFAULT_WHEEL_STEP: usize = 1;
 
+/// Whether a press with `modifiers` extends the selection instead of starting a new one: Shift,
+/// or Alt for the terminals that keep Shift+mouse for their own selection.  Ctrl takes
+/// precedence, since Ctrl+click follows links.
+pub fn extends_selection(modifiers: KeyModifiers) -> bool {
+    modifiers.intersects(KeyModifiers::SHIFT | KeyModifiers::ALT)
+        && !modifiers.contains(KeyModifiers::CONTROL)
+}
+
 /// High-level mouse action produced by the dispatcher.  Coordinates are relative to the
 /// document area (the drawable region, excluding the status bar).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MouseAction {
     /// Single left click: place the cursor, clear the selection, become the drag anchor.
-    /// `modifiers` distinguishes a plain click from a Ctrl-click (follow link).
+    /// `modifiers` distinguishes a plain click from a Ctrl-click (follow link) and from one that
+    /// extends the selection ([`extends_selection`]).
     Click {
         col: u16,
         row: u16,
@@ -116,14 +125,17 @@ impl MouseDispatcher {
                     .last_click_time
                     .map(|t| now.duration_since(t) <= MULTI_CLICK_WINDOW)
                     .unwrap_or(false);
-                if same_cell && within_threshold && !self.dragged_since_down {
+                // An extending press is never part of a chord, in either direction: a quick second
+                // one would otherwise replace the selection with a word.
+                let extends = extends_selection(event.modifiers);
+                if same_cell && within_threshold && !self.dragged_since_down && !extends {
                     self.click_count = (self.click_count + 1).min(3);
                 } else {
                     self.click_count = 1;
                 }
                 self.dragged_since_down = false;
                 self.last_click_time = Some(now);
-                self.last_click_cell = Some((rel_col, rel_row));
+                self.last_click_cell = (!extends).then_some((rel_col, rel_row));
                 Some(match self.click_count {
                     1 => MouseAction::Click {
                         col: rel_col,
@@ -240,6 +252,33 @@ mod tests {
                 modifiers: KeyModifiers::NONE,
             })
         );
+    }
+
+    #[test]
+    fn an_extending_press_is_never_part_of_a_chord() {
+        for modifiers in [KeyModifiers::SHIFT, KeyModifiers::ALT] {
+            let mut d = MouseDispatcher::new();
+            let extend = MouseEvent {
+                modifiers,
+                ..down(5, 2)
+            };
+            for event in [down(5, 2), extend, extend, down(5, 2)] {
+                let action = d.dispatch(event, area());
+                assert!(
+                    matches!(action, Some(MouseAction::Click { .. })),
+                    "{modifiers:?}: {action:?}"
+                );
+                d.dispatch(up(5, 2), area());
+            }
+        }
+    }
+
+    #[test]
+    fn ctrl_keeps_its_own_meaning_over_an_extending_modifier() {
+        assert!(!extends_selection(KeyModifiers::NONE));
+        assert!(!extends_selection(
+            KeyModifiers::CONTROL | KeyModifiers::SHIFT
+        ));
     }
 
     #[test]

@@ -783,21 +783,21 @@ mod tests {
 
     #[test]
     fn pageup_capture_round_trips_through_format_and_parse() {
-        // Regression: parse_key must accept the `PgUp` spelling format_key emits.  Shift+PgUp
-        // avoids the conflict with ScrollPageUp's default binding.
+        // Regression: parse_key must accept the `PgUp` spelling format_key emits.  Alt+PgUp
+        // avoids the conflicts with the default page bindings.
         let mut state = open();
         assert!(state.focus_action(&Action::Save));
         state.handle_key(&key(KeyCode::Enter));
-        let shift_pgup = KeyEvent::new(KeyCode::PageUp, KeyModifiers::SHIFT);
-        state.handle_key(&shift_pgup);
+        let alt_pgup = KeyEvent::new(KeyCode::PageUp, KeyModifiers::ALT);
+        state.handle_key(&alt_pgup);
         assert!(
             state.last_error.is_none(),
-            "Shift+PgUp capture must not error, got {:?}",
+            "Alt+PgUp capture must not error, got {:?}",
             state.last_error
         );
         assert_eq!(
             state.draft_keymap.first_key_for(&Action::Save).as_deref(),
-            Some("Shift-PgUp")
+            Some("Alt-PgUp")
         );
     }
 

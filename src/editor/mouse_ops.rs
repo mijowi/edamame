@@ -21,17 +21,19 @@ pub use selection::visual_selection_to_rendered_text;
 use std::time::Duration;
 
 use crate::document::wrap;
-use crate::document::{row_map, str_next_grapheme, str_prev_grapheme, Selection, VisualSelection};
+use crate::document::{
+    row_map, str_next_grapheme, str_prev_grapheme, CellBand, Selection, VisualSelection,
+};
 use crate::editor::list_edit;
 use crate::editor::table_edit_ops;
 use crate::editor::{EditorState, Mode};
-use crate::input::MouseAction;
+use crate::input::{extends_selection, MouseAction};
 use crate::ui::table_view::{TableHit, TableLayoutSnapshot};
 
 use self::checkbox::toggle_checkbox_at;
 use self::coord::{
-    click_to_char_offset, preview_table_cell_band, rendered_click_to_line_col,
-    rendered_line_at_row, table_cell_char_range_at,
+    click_to_char_offset, extension_cell_range, preview_extension_band, preview_table_cell_band,
+    rendered_click_to_line_col, rendered_line_at_row, table_cell_char_range_at,
 };
 use self::details::{details_at_click, toggle_details_at};
 use self::links::{follow_footnote_at_click, follow_link_at_click, link_at_rendered_pos};
@@ -195,9 +197,29 @@ fn apply_preview_action(
     viewport_width: usize,
 ) {
     match action {
-        MouseAction::Click { col, row, .. } => {
-            if follow_link_at_click(state, col, row, viewport_width)
-                || toggle_details_at(state, col as usize, row as usize)
+        MouseAction::Click {
+            col,
+            row,
+            modifiers,
+        } if extends_selection(modifiers)
+            && extend_preview_selection(state, col, row, viewport_width) =>
+        {
+            // `anchor` is unused here, as below.
+            *drag_target = Some(DragTarget::TextSelection {
+                anchor: 0,
+                cell: None,
+            });
+            state.drag_in_progress = true;
+        }
+        MouseAction::Click {
+            col,
+            row,
+            modifiers,
+        } => {
+            // An extending press with nothing to extend only sets the anchor.
+            if !extends_selection(modifiers)
+                && (follow_link_at_click(state, col, row, viewport_width)
+                    || toggle_details_at(state, col as usize, row as usize))
             {
                 *drag_target = None;
                 state.drag_in_progress = false;
@@ -289,26 +311,19 @@ fn apply_preview_action(
             if let Some(mut active) =
                 rendered_click_to_line_col(state, col as usize, row as usize, viewport_width)
             {
-                if let Some(sel) = state.visual_selection.as_mut() {
-                    if let Some(b) = sel.band {
-                        active.0 = active.0.clamp(b.lines.0, b.lines.1);
-                        if let Some(line) = state.parsed.lines.get(active.0) {
-                            let (lo, hi) = b.char_cols(line);
-                            active.1 = active.1.clamp(lo, hi);
-                        }
-                    }
-                    sel.active = active;
-                } else {
-                    state.visual_selection = Some(VisualSelection::span(active, active));
+                let mut sel = state
+                    .visual_selection
+                    .unwrap_or_else(|| VisualSelection::span(active, active));
+                if let Some(b) = sel.band {
+                    active = clamp_to_band(state, b, active);
                 }
+                sel.active = active;
+                state.visual_selection = Some(sel);
             }
         }
         MouseAction::Release => {
-            if let Some(sel) = state.visual_selection {
-                if sel.is_empty() {
-                    state.visual_selection = None;
-                }
-            }
+            // An empty selection is kept: with no cursor to show in Preview, it is where a later
+            // Shift+click extends from.
             state.drag_in_progress = false;
             *drag_target = None;
         }
@@ -316,6 +331,48 @@ fn apply_preview_action(
             scroll_by_mouse(state, delta, viewport_width);
         }
     }
+}
+
+/// Extend the Preview selection to the click at `(col, row)`.  Returns `false`, leaving the click
+/// to start a new selection, when there is no anchor to extend from or no text under the pointer.
+fn extend_preview_selection(
+    state: &mut EditorState,
+    col: u16,
+    row: u16,
+    viewport_width: usize,
+) -> bool {
+    let Some(anchor) = state
+        .visual_selection
+        .map(|sel| sel.anchor)
+        .filter(|anchor| anchor.0 < state.parsed.lines.len())
+    else {
+        return false;
+    };
+    let Some(mut active) =
+        rendered_click_to_line_col(state, col as usize, row as usize, viewport_width)
+    else {
+        return false;
+    };
+    let band = preview_extension_band(state, anchor, active);
+    if let Some(b) = band {
+        active = clamp_to_band(state, b, active);
+    }
+    state.visual_selection = Some(VisualSelection {
+        anchor,
+        active,
+        band,
+    });
+    true
+}
+
+/// The position inside `band` nearest to `pos`.
+fn clamp_to_band(state: &EditorState, band: CellBand, pos: (usize, usize)) -> (usize, usize) {
+    let line_idx = pos.0.clamp(band.lines.0, band.lines.1);
+    let col = state.parsed.lines.get(line_idx).map_or(pos.1, |line| {
+        let (lo, hi) = band.char_cols(line);
+        pos.1.clamp(lo, hi)
+    });
+    (line_idx, col)
 }
 
 /// Word range under `(line_idx, char_col)` in rendered-line coordinates; boundary detection is
@@ -529,6 +586,19 @@ pub fn apply(
             {
                 return;
             }
+            // Ahead of every other target: extending across a link, checkbox or table handle must
+            // not trigger it.
+            if extends_selection(modifiers) {
+                extend_selection_to_click(
+                    state,
+                    col,
+                    row,
+                    drag_target,
+                    viewport_height,
+                    viewport_width,
+                );
+                return;
+            }
             // A plain click follows footnotes in Rendered mode only; in Raw the markers are
             // literal editable text, so a plain click places the cursor.
             if state.mode == Mode::Rendered
@@ -584,24 +654,7 @@ pub fn apply(
                 state.selection = None;
                 let new_offset = offset.min(state.buffer.len_chars());
 
-                // Setting `drag_in_progress` makes `cursor_block_revealed()` false until
-                // mouse-up, so a click on the cursor's own line would flash raw → rendered →
-                // raw.  Skip the flag there (the `Drag` arm sets it once the cursor moves) —
-                // except in tables, whose cell-based reveal needs the suppression to track which
-                // cell was clicked — and within one diagram block ([`in_one_diagram_block`]).
-                let new_line = state.buffer.char_to_line(new_offset);
-                let same_logical_line = state.cursor_line_idx == Some(new_line);
-                // Asked of the cursor row's origin, so a table nested in a list or a quote counts.
-                let cursor_row_is_table = state.cursor_block_idx.is_some_and(|idx| {
-                    let row = crate::editor::state::cursor_rendered_line_idx(state).saturating_sub(
-                        state.parsed.source_map.rendered_lines_for_block(idx).start,
-                    );
-                    row_map::table_row(&state.parsed, idx, row).is_some()
-                });
-                let same_diagram_block =
-                    in_one_diagram_block(state, state.cursor.offset, new_offset);
-                let suppress_drag_flag =
-                    (same_logical_line && !cursor_row_is_table) || same_diagram_block;
+                let keeps_reveal = press_keeps_reveal(state, new_offset);
 
                 state.cursor.offset = new_offset;
                 // `preferred_col` must be the screen cell column, not the line-relative one:
@@ -619,7 +672,7 @@ pub fn apply(
                         None
                     },
                 });
-                if !suppress_drag_flag {
+                if !keeps_reveal {
                     state.drag_in_progress = true;
                 }
 
@@ -686,8 +739,11 @@ pub fn apply(
             Some(DragTarget::TextSelection { anchor, cell }) => {
                 let anchor = *anchor;
                 let cell = *cell;
-                if let Some(offset) =
-                    click_to_char_offset(state, col as usize, row as usize, viewport_width)
+                // An image is taken whole, as an extending press takes it.
+                if let Some(offset) = image_extension_target(state, row, anchor, viewport_width)
+                    .or_else(|| {
+                        click_to_char_offset(state, col as usize, row as usize, viewport_width)
+                    })
                 {
                     let mut active = offset.min(state.buffer.len_chars());
                     if let Some((lo, hi)) = cell {
@@ -809,6 +865,104 @@ pub fn apply(
     }
 }
 
+/// Shift+click (or Alt+click) in Rendered and Raw: keep the selection's anchor, or start one at
+/// the cursor, and move the active end to the click.  Arms the same drag a plain press does, so
+/// moving on with the button held keeps extending.
+fn extend_selection_to_click(
+    state: &mut EditorState,
+    col: u16,
+    row: u16,
+    drag_target: &mut Option<DragTarget>,
+    viewport_height: usize,
+    viewport_width: usize,
+) {
+    let anchor = state
+        .selection
+        .map_or(state.cursor.offset, |s| s.anchor)
+        .min(state.buffer.len_chars());
+    let Some(mut active) = image_extension_target(state, row, anchor, viewport_width)
+        .or_else(|| click_to_char_offset(state, col as usize, row as usize, viewport_width))
+        .map(|offset| offset.min(state.buffer.len_chars()))
+    else {
+        return;
+    };
+    // Raw shows the pipes, so free selection is correct there.
+    let cell = if state.mode == Mode::Rendered {
+        extension_cell_range(state, anchor, active)
+    } else {
+        None
+    };
+    if let Some((lo, hi)) = cell {
+        active = active.clamp(lo, hi);
+    }
+
+    let keeps_reveal = press_keeps_reveal(state, active);
+    state.cursor.offset = active;
+    state.cursor.preferred_col = state.current_visual_col(viewport_width);
+    state.selection = Some(Selection { anchor, active });
+    state.update_cursor_block();
+    state.ensure_cursor_visible(viewport_height, viewport_width);
+    *drag_target = Some(DragTarget::TextSelection { anchor, cell });
+    if !keeps_reveal {
+        state.drag_in_progress = true;
+    }
+}
+
+/// Where a selection from `anchor` ends when extended to a click on an unrevealed image block:
+/// its far side, so the image clicked is part of the selection.  `None` off such a block, or when
+/// the anchor is inside the block's own source, which has no far side.
+fn image_extension_target(
+    state: &EditorState,
+    row: u16,
+    anchor: usize,
+    viewport_width: usize,
+) -> Option<usize> {
+    let block_idx = image_block_at_click(state, row as usize, viewport_width)?;
+    if state.cursor_block_idx == Some(block_idx) && state.cursor_block_revealed() {
+        return None;
+    }
+    let range = state
+        .parsed
+        .source_map
+        .original_range_for_block(block_idx)?;
+    let rope = state.buffer.rope();
+    let start = rope.byte_to_char(range.start.min(rope.len_bytes()));
+    let end = rope.byte_to_char(range.end.min(rope.len_bytes()));
+    let trailing = rope
+        .slice(start..end)
+        .chars_at(end - start)
+        .reversed()
+        .take_while(|c| *c == '\n')
+        .count();
+    let content_end = end - trailing;
+    if anchor <= start {
+        Some(content_end)
+    } else if anchor >= content_end {
+        Some(start)
+    } else {
+        None
+    }
+}
+
+/// Whether a press moving the cursor to `new_offset` should leave `drag_in_progress` unset.
+///
+/// The flag makes `cursor_block_revealed()` false until mouse-up, so a press on the cursor's own
+/// line would flash raw → rendered → raw.  It is skipped there (the `Drag` arm sets it once the
+/// cursor moves) — except in tables, whose cell-based reveal needs the suppression to track which
+/// cell was clicked — and within one diagram block ([`in_one_diagram_block`]).
+fn press_keeps_reveal(state: &EditorState, new_offset: usize) -> bool {
+    let new_line = state.buffer.char_to_line(new_offset);
+    let same_logical_line = state.cursor_line_idx == Some(new_line);
+    // Asked of the cursor row's origin, so a table nested in a list or a quote counts.
+    let cursor_row_is_table = state.cursor_block_idx.is_some_and(|idx| {
+        let row = crate::editor::state::cursor_rendered_line_idx(state)
+            .saturating_sub(state.parsed.source_map.rendered_lines_for_block(idx).start);
+        row_map::table_row(&state.parsed, idx, row).is_some()
+    });
+    (same_logical_line && !cursor_row_is_table)
+        || in_one_diagram_block(state, state.cursor.offset, new_offset)
+}
+
 /// Whether char offsets `a` and `b` lie in the same diagram block (mermaid fence, `$$...$$`
 /// math).  A diagram reveals as a single unit, so a press or drag that stays inside one must not
 /// set `drag_in_progress`: that would flash the image back in over the source being selected.
@@ -827,7 +981,8 @@ fn in_one_diagram_block(state: &EditorState, a: usize, b: usize) -> bool {
 /// (scroll applied), if any.  A nested image is a run of chrome rows inside its container, where
 /// a click places the cursor on the image's line like any other.
 fn image_block_at_click(state: &EditorState, row: usize, viewport_width: usize) -> Option<usize> {
-    if state.parsed.image_blocks.is_empty() {
+    // Raw shows no images, and its rows are source rows rather than the rendered ones used here.
+    if state.mode == Mode::Raw || state.parsed.image_blocks.is_empty() {
         return None;
     }
     let (line_idx, _) =

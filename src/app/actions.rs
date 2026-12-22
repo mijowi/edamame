@@ -135,6 +135,8 @@ pub(super) fn action_caps(action: &Action) -> ActionCaps {
             | SelectRight
             | SelectUp
             | SelectDown
+            | SelectPageUp
+            | SelectPageDown
             | SelectAll
             | Copy
     );
@@ -168,7 +170,8 @@ pub(super) fn action_caps(action: &Action) -> ActionCaps {
         | OpenSettings | OpenWelcome | OpenKeybinds | SwitchTheme | CreateCustomTheme
         | OpenConfigFolder | MoveLeft | MoveRight | MoveUp | MoveDown | MoveWordLeft
         | MoveWordRight | MoveLineStart | MoveLineEnd | MoveDocStart | MoveDocEnd | SelectLeft
-        | SelectRight | SelectUp | SelectDown | SelectAll | Copy | InsertChar(_) | InsertTab
+        | SelectRight | SelectUp | SelectDown | SelectPageUp | SelectPageDown | SelectAll | Copy
+        | InsertChar(_) | InsertTab
         | Newline | DeleteCharBack | DeleteCharForward | DeleteWordBack | DeleteWordForward
         | DeleteLine | Cut | Paste | BoldSelection | ItalicizeSelection | InlineCodeSelection
         | StrikethroughSelection | HighlightSelection | Undo | Redo | ToggleCheckbox
@@ -934,6 +937,10 @@ impl App {
             if quit {
                 self.should_quit = true;
             }
+            // An undo that ran cleared the selection; one with nothing to undo kept it.
+            if matches!(action, Action::Undo | Action::Redo) && self.editor.selection.is_none() {
+                self.leave_vim_visual();
+            }
             if self.editor.scroll != scroll_before {
                 self.mark_scrolling();
             }
@@ -942,6 +949,15 @@ impl App {
             if let Some(target) = self.editor.pending_link_follow.take() {
                 self.follow_link(target, doc_height, doc_width);
             }
+        }
+    }
+
+    /// Return vim to Normal if it is in Visual, for an action that consumed the selection.
+    fn leave_vim_visual(&mut self) {
+        if let Some(vim) = self.vim.as_mut().filter(|v| v.visual_kind().is_some()) {
+            vim.sub_mode = crate::input::VimSubMode::Normal;
+            vim.visual_anchor = None;
+            vim.reset_pending();
         }
     }
 
@@ -991,10 +1007,7 @@ impl App {
         }
         if matches!(action, Action::Cut | Action::Paste) {
             // The span is gone, so drop back to Normal.
-            if let Some(vim) = self.vim.as_mut() {
-                vim.sub_mode = crate::input::VimSubMode::Normal;
-                vim.visual_anchor = None;
-            }
+            self.leave_vim_visual();
             self.editor.selection = None;
         } else {
             // Copy left the buffer untouched, so restore the stored span.
@@ -1829,6 +1842,44 @@ mod tests {
             Some("Copied"),
             "V-LINE copy must flash Copied like the charwise path"
         );
+    }
+
+    #[test]
+    fn undo_and_redo_leave_vim_visual_only_when_they_run() {
+        use crate::document::Selection;
+        use crate::input::vim::state::{VimState, VimSubMode};
+        let mut app = make_app();
+        app.editor.mode = crate::editor::Mode::Rendered;
+        edit_ops::paste_text(&mut app.editor, "alpha", 24, 80);
+        for sub_mode in [VimSubMode::Visual, VimSubMode::VisualLine] {
+            for action in [Action::Undo, Action::Redo] {
+                // The second pass has nothing left to undo or redo.
+                for ran in [true, false] {
+                    let sel = Selection {
+                        anchor: 0,
+                        active: 0,
+                    };
+                    app.editor.selection = Some(sel);
+                    app.vim = Some(VimState {
+                        sub_mode,
+                        visual_anchor: Some(0),
+                        ..Default::default()
+                    });
+                    app.dispatch_action(action.clone(), 24, 80);
+                    let vim = app.vim.as_ref().unwrap();
+                    let expected = if ran {
+                        (VimSubMode::Normal, None, None)
+                    } else {
+                        (sub_mode, Some(0), Some(sel))
+                    };
+                    assert_eq!(
+                        (vim.sub_mode, vim.visual_anchor, app.editor.selection),
+                        expected,
+                        "{action} ran={ran}"
+                    );
+                }
+            }
+        }
     }
 
     /// The linewise-paste payload rules, exercised directly: the OS clipboard is global and

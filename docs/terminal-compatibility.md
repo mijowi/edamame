@@ -50,7 +50,9 @@ Where an image can't be shown you get an `[Image: alt text]` placeholder, so the
 
 With mouse reporting, you get click-to-place-cursor, drag selection, double- and triple-click, wheel scrolling, clickable links and checkboxes, and the drag handles on tables (`⠿` to reorder, `⇔` to resize, `✕` to delete).
 
-Without it, every one of those has a keyboard equivalent, and edamame forces `table.show_buttons` off so it isn't drawing handles nothing can grab.
+**`Shift`+click** extends the selection, but many terminals keep `Shift`+click for their own text selection. edamame asks the terminal to pass it through, but not all do, such as foot. If `Shift`+click doesn't work, try **`Alt`+click**, which does the same thing, or change the terminal's setting (`selection-override-modifiers` in foot, `mouse-shift-capture` in Ghostty). Some Linux window managers use `Alt`+click to move windows, so it never reaches the terminal. In that case, change the terminal or window manager settings.
+
+Without mouse reporting, every one of those has a keyboard equivalent, and edamame forces `table.show_buttons` off so it isn't drawing handles nothing can grab.
 
 ## Keyboard
 

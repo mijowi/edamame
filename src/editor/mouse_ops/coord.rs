@@ -395,6 +395,49 @@ pub(super) fn preview_table_cell_band(
     })
 }
 
+/// The band for a Preview selection extended from `anchor` to `active`: the anchor's cell while
+/// both ends are in one table, so it behaves like a drag, and `None` once the click leaves the
+/// table — a selection could otherwise never grow out of the cell it began in.
+pub(super) fn preview_extension_band(
+    state: &EditorState,
+    anchor: (usize, usize),
+    active: (usize, usize),
+) -> Option<CellBand> {
+    // By the table's first source line, not its block: one list item or quote can hold several.
+    let table_at = |rendered_line_idx: usize| {
+        let block = locate_block(state, rendered_line_idx)?;
+        let hit = row_map::table_row(&state.parsed, block.idx, block.sub_idx)?;
+        let range = state
+            .parsed
+            .source_map
+            .original_range_for_block(block.idx)?;
+        let line = state.parsed.byte_to_line(range.start) + hit.line;
+        row_map::table_lines(&state.parsed, line).map(|(first, _)| first)
+    };
+    let table = table_at(anchor.0)?;
+    if table_at(active.0) != Some(table) {
+        return None;
+    }
+    preview_table_cell_band(state, anchor.0, anchor.1)
+}
+
+/// The Rendered counterpart of [`preview_extension_band`], as a buffer char range.
+pub(super) fn extension_cell_range(
+    state: &EditorState,
+    anchor: usize,
+    active: usize,
+) -> Option<(usize, usize)> {
+    let table_at = |offset: usize| {
+        let byte = state.buffer.rope().char_to_byte(offset);
+        table_edit_ops::locate_table(state, byte).map(|info| info.start)
+    };
+    let table = table_at(anchor)?;
+    if table_at(active) != Some(table) {
+        return None;
+    }
+    table_cell_char_range_at(state, anchor)
+}
+
 /// Buffer char range of the header/data table cell containing `char_offset`, used to clamp a
 /// Rendered-mode drag to the cell it began in.
 pub(super) fn table_cell_char_range_at(
