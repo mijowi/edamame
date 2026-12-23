@@ -57,7 +57,7 @@ iTerm2 has support too, but some versions ignore the question. At the time of wr
 
 kitty and foot report the colors they are using, not your desktop's setting. For Auto to follow your desktop, the terminal has to switch its own colors first. kitty does this if you set up its automatic light and dark themes (`light-theme.auto.conf` and `dark-theme.auto.conf`); foot switches only by key binding or signal.
 
-Some terminals, Ghostty among them, report the system's light or dark mode rather than judging their own background. If you use one dark terminal theme all day, Auto can still pick your light theme. Set `appearance = "dark"` in that case.
+Ghostty follows your desktop only when its own `theme` names a light and a dark theme (`theme = "light:…,dark:…"`). With a single theme it always reports light, even when that theme is dark.
 
 ## Images and diagrams
 

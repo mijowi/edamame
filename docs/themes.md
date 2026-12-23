@@ -249,6 +249,8 @@ This does not apply to hex themes, which is nearly all of them.
 
 **Auto always uses my dark theme.** Run `edamame --doctor` and check the **Scheme** line. If it says "not reported", your terminal doesn't support this. If it says "dark" while your desktop is light, your terminal is probably reporting its own colors, which haven't changed; kitty and foot work this way. See [terminal-compatibility.md](terminal-compatibility.md#light-and-dark).
 
+**Auto always uses my light theme.** If you use Ghostty, give its `theme` setting a light and a dark theme; see [terminal-compatibility.md](terminal-compatibility.md#light-and-dark).
+
 **edamame says my theme is missing.** If `theme` names a file that isn't there, edamame falls back to a built-in, warns, and rewrites `config.toml` so it doesn't nag on every launch.
 
 **My theme file has an error.** Parse failures fall back to the default theme with a warning naming the file. Unknown keys are kept and reported rather than rejected, so a theme written by a different version still loads.
