@@ -73,10 +73,7 @@ mod theme_downgrade_tests {
             color_depth,
             ..Capabilities::minimal()
         };
-        let mut config = Config {
-            theme: theme.to_owned(),
-            ..Config::default()
-        };
+        let mut config = Config::with_theme(theme);
         config.editor.show_welcome = show_welcome;
         // Record the running version: an empty `last_version_seen` with `show_welcome`
         // off would put a `PostUpgradeModal` on top of the stack under assertion.
@@ -120,10 +117,7 @@ mod theme_downgrade_tests {
             color_depth: ColorDepth::Ansi256,
             ..Capabilities::minimal()
         };
-        let mut config = Config {
-            theme: "Dracula".into(),
-            ..Config::default()
-        };
+        let mut config = Config::with_theme("Dracula");
         config.images.enabled = ImagesEnabled::Always;
         config.figures.enabled = FiguresEnabled::Always;
         let app = App::new(
@@ -264,5 +258,147 @@ mod theme_downgrade_tests {
         assert_eq!(app.config.theme, "256 Light");
         assert!(app.config.theme_downgraded_from.is_none());
         assert!(!app.modal_stack.contains::<ThemeDowngradeModal>());
+    }
+}
+
+#[cfg(test)]
+mod color_scheme_tests {
+    use crate::config::{
+        AppearanceSetting, Config, KeyBindingOverrides, State, Theme, ThemeChoice,
+    };
+    use crate::terminal::{Capabilities, ColorDepth, ColorScheme};
+
+    use super::App;
+
+    fn app_with(
+        appearance: AppearanceSetting,
+        color_scheme: Option<ColorScheme>,
+        color_depth: ColorDepth,
+    ) -> App {
+        app_with_light("GitHub Light", appearance, color_scheme, color_depth)
+    }
+
+    fn app_with_light(
+        light: &str,
+        appearance: AppearanceSetting,
+        color_scheme: Option<ColorScheme>,
+        color_depth: ColorDepth,
+    ) -> App {
+        let mut config = Config {
+            theme_choice: ThemeChoice::Pair {
+                dark: "Nord".to_owned(),
+                light: light.to_owned(),
+            },
+            appearance,
+            ..Config::default()
+        };
+        // As `Config::load` leaves it: resolved without knowing the terminal's scheme.
+        config.activate(None);
+        let theme_file = (&Theme::builtin(&config.theme).unwrap()).into();
+        let caps = Capabilities {
+            color_depth,
+            color_scheme,
+            ..Capabilities::minimal()
+        };
+        App::new(
+            config,
+            State::default(),
+            KeyBindingOverrides::default(),
+            theme_file,
+            None,
+            caps,
+            Vec::new(),
+        )
+        .expect("build app")
+    }
+
+    /// Both the name and the painted palette: they are set separately.
+    fn assert_shows(app: &App, name: &str) {
+        assert_eq!(app.config.theme, name);
+        let want = Theme::builtin(name).unwrap();
+        assert_eq!(app.theme.palette.bg, want.palette.bg, "{name}");
+        assert_eq!(app.theme.h1, want.h1, "{name}");
+    }
+
+    #[test]
+    fn auto_starts_in_the_scheme_the_terminal_reports() {
+        let _lock = crate::test_env::env_lock();
+        use AppearanceSetting::Auto;
+        for (scheme, want) in [
+            (Some(ColorScheme::Light), "GitHub Light"),
+            (Some(ColorScheme::Dark), "Nord"),
+            (None, "Nord"),
+        ] {
+            assert_shows(&app_with(Auto, scheme, ColorDepth::TrueColor), want);
+        }
+    }
+
+    #[test]
+    fn auto_follows_a_newly_reported_scheme() {
+        let _lock = crate::test_env::env_lock();
+        let mut app = app_with(AppearanceSetting::Auto, None, ColorDepth::TrueColor);
+        app.set_color_scheme(ColorScheme::Light);
+        assert_shows(&app, "GitHub Light");
+        app.set_color_scheme(ColorScheme::Dark);
+        assert_shows(&app, "Nord");
+    }
+
+    /// A light theme that doesn't parse must not leave a light terminal with a dark theme,
+    /// whether the scheme is known at startup or reported later.
+    #[test]
+    fn a_malformed_light_theme_falls_back_to_a_light_one() {
+        let _lock = crate::test_env::env_lock();
+        let dir = tempfile::tempdir().unwrap();
+        let _xdg = crate::test_env::EnvGuard::set("XDG_CONFIG_HOME", dir.path());
+        let themes = Config::config_dir().unwrap().join("themes");
+        assert!(themes.starts_with(dir.path()));
+        std::fs::create_dir_all(&themes).unwrap();
+        std::fs::write(themes.join("broken.toml"), "[h1]\nbold = \"oops\"\n").unwrap();
+
+        let app_in = |scheme| {
+            app_with_light(
+                "broken",
+                AppearanceSetting::Auto,
+                Some(scheme),
+                ColorDepth::TrueColor,
+            )
+        };
+        let at_startup = app_in(ColorScheme::Light);
+        let mut later = app_in(ColorScheme::Dark);
+        assert_shows(&later, "Nord");
+        later.set_color_scheme(ColorScheme::Light);
+
+        let want = Theme::builtin("256 Light").unwrap();
+        for app in [&at_startup, &later] {
+            assert_eq!(app.config.theme, "broken", "the choice itself is kept");
+            assert_eq!(app.theme.palette.bg, want.palette.bg);
+        }
+    }
+
+    #[test]
+    fn a_pinned_appearance_ignores_the_terminal() {
+        let _lock = crate::test_env::env_lock();
+        let mut app = app_with(
+            AppearanceSetting::Dark,
+            Some(ColorScheme::Light),
+            ColorDepth::TrueColor,
+        );
+        assert_shows(&app, "Nord");
+        app.set_color_scheme(ColorScheme::Light);
+        assert_shows(&app, "Nord");
+    }
+
+    #[test]
+    fn the_indexed_substitute_follows_the_scheme() {
+        let _lock = crate::test_env::env_lock();
+        let mut app = app_with(
+            AppearanceSetting::Auto,
+            Some(ColorScheme::Light),
+            ColorDepth::Ansi256,
+        );
+        assert_shows(&app, "256 Light");
+        app.set_color_scheme(ColorScheme::Dark);
+        assert_shows(&app, "256 Dark");
+        assert_eq!(app.config.theme_downgraded_from.as_deref(), Some("Nord"));
     }
 }

@@ -1203,6 +1203,7 @@ mod tests {
             unicode_full: true,
             keyboard_enhancement: true,
             windows_terminal_keys: false,
+            color_scheme: None,
         }
     }
 

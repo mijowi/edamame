@@ -77,10 +77,38 @@ pub const AUTOSAVE_IDLE_MS_MAX_EXCLUSIVE: u64 = 600_000;
 /// Default debounce window, also the loader's out-of-range fallback.  Kept beside the bounds.
 pub const AUTOSAVE_IDLE_MS_DEFAULT: u64 = 5000;
 
-/// User-selected appearance mode.  Independent of `Config::theme` — it filters the picker's list
-/// rather than dictating the active theme; the picker keeps the two consistent.
+/// The `appearance` key: a fixed mode, or whichever one the terminal reports.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+pub enum AppearanceSetting {
+    Auto,
+    #[default]
+    Dark,
+    Light,
+}
+
+impl AppearanceSetting {
+    /// The mode in effect.  `Auto` on a terminal that reports nothing is dark, the default.
+    pub fn resolve(self, reported: Option<AppearanceMode>) -> AppearanceMode {
+        match self {
+            Self::Auto => reported.unwrap_or_default(),
+            Self::Dark => AppearanceMode::Dark,
+            Self::Light => AppearanceMode::Light,
+        }
+    }
+}
+
+impl From<AppearanceMode> for AppearanceSetting {
+    fn from(mode: AppearanceMode) -> Self {
+        match mode {
+            AppearanceMode::Dark => Self::Dark,
+            AppearanceMode::Light => Self::Light,
+        }
+    }
+}
+
+/// Dark or light: how a theme is classified, and what [`AppearanceSetting`] resolves to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum AppearanceMode {
     #[default]
     Dark,

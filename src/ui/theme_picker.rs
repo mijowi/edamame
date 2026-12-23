@@ -1,6 +1,6 @@
-//! Fuzzy-searchable theme picker: an appearance toggle (Dark/Light) over a
-//! [`SearchableList`] of built-in and user themes.  UI-only; the adapter in
-//! `src/app/modal/theme_picker.rs` turns
+//! Fuzzy-searchable theme picker: an appearance pill (Auto / Dark / Light), and in Auto the
+//! theme for each side, over a [`SearchableList`] of built-in and user themes.  UI-only; the
+//! adapter in `src/app/modal/theme_picker.rs` turns
 //! [`ListEvent`](crate::ui::searchable_list::ListEvent)s into preview / selection.
 
 use ratatui::{
@@ -12,11 +12,11 @@ use ratatui::{
 };
 use unicode_width::UnicodeWidthStr;
 
-use crate::config::{AppearanceMode, Theme};
+use crate::config::{AppearanceMode, AppearanceSetting, Theme};
 use crate::ui::content_width::max_row_width;
 use crate::ui::controls;
 use crate::ui::modal_row::{format_modal_row, RowLayout};
-use crate::ui::scroll_container::{draw_frame, FrameOpts, ModalKind};
+use crate::ui::scroll_container::{draw_frame, FrameOpts, ModalKind, VERTICAL_CHROME_ROWS};
 use crate::ui::searchable_list::{
     anchor_searchable_modal, FocusPolicy, ListChrome, RowCtx, SearchableList,
 };
@@ -26,16 +26,115 @@ const PLACEHOLDER: &str = "Type to filter themes…";
 const NO_MATCHES_WIDTH: u16 = 12;
 const MAX_LIST_ROWS: u16 = 20;
 const CURRENT_SUFFIX_W: usize = "current".len();
-const MODE_LABEL: &str = "Dark mode";
-const MODE_LABEL_GAP_W: u16 = 1;
-const MODE_HINT_LABEL: &str = "← →  to toggle";
-/// Pinned rows above the list: toggle, hint, spacer, input, divider.
-const PINNED_TOP: u16 = 5;
+const APPEARANCE_LABEL: &str = "Appearance ";
+const PINNED_HINT: &str = "← →  to change";
+const AUTO_HINT: &str = "← →  to change   Tab  dark / light";
+const NOT_REPORTED_NOTE: &str = "Not reported by this terminal: using dark";
+const SIDE_LABEL_W: usize = 7;
+
+/// The appearance pill's values, in cycling order.
+pub const APPEARANCE_SETTINGS: [AppearanceSetting; 3] = [
+    AppearanceSetting::Auto,
+    AppearanceSetting::Dark,
+    AppearanceSetting::Light,
+];
+const APPEARANCE_LABELS: [&str; 3] = ["Auto", "Dark", "Light"];
+
+/// What the picker shows above its list.
+pub struct ThemePickerChrome<'a> {
+    pub setting: AppearanceSetting,
+    /// In Auto, the theme chosen for each side and which one the list is choosing.
+    pub sides: Option<ThemeSides<'a>>,
+    /// The theme active when the picker opened, which gets the `current` suffix.
+    pub current: &'a str,
+}
+
+pub struct ThemeSides<'a> {
+    pub dark: &'a str,
+    pub light: &'a str,
+    pub editing: AppearanceMode,
+    /// Whether the terminal reports a color scheme; Auto says so when it doesn't.
+    pub scheme_reported: bool,
+}
+
+impl ThemePickerChrome<'_> {
+    fn hint(&self) -> &'static str {
+        if self.sides.is_some() {
+            AUTO_HINT
+        } else {
+            PINNED_HINT
+        }
+    }
+
+    /// The rows pinned above the list when the modal may be `height` rows tall.  Rows that only
+    /// inform give way, note first, so that a list row still fits.
+    fn pinned(&self, height: u16) -> PinnedRows {
+        let mut rows = PinnedRows {
+            hint: true,
+            sides: self.sides.is_some(),
+            note: self.sides.as_ref().is_some_and(|s| !s.scheme_reported),
+            spacer: true,
+        };
+        let budget = height.saturating_sub(VERTICAL_CHROME_ROWS + 1);
+        for drop in [
+            |r: &mut PinnedRows| r.note = false,
+            |r: &mut PinnedRows| r.hint = false,
+            |r: &mut PinnedRows| r.spacer = false,
+        ] {
+            if rows.total() > budget {
+                drop(&mut rows);
+            }
+        }
+        rows
+    }
+
+    fn width(&self) -> u16 {
+        let sides = self.sides.as_ref().map_or(0, |s| {
+            let names = s.dark.width().max(s.light.width());
+            let note = if s.scheme_reported {
+                0
+            } else {
+                NOT_REPORTED_NOTE.width()
+            };
+            (2 + SIDE_LABEL_W + names).max(note)
+        });
+        (APPEARANCE_LABEL.width() + controls::pill_width(&APPEARANCE_LABELS))
+            .max(self.hint().width())
+            .max(sides) as u16
+    }
+}
+
+/// Which optional rows are pinned above the list, in display order.  The pill always comes first,
+/// the list's input and divider last.
+#[derive(Clone, Copy)]
+struct PinnedRows {
+    hint: bool,
+    /// Auto's two rows.
+    sides: bool,
+    note: bool,
+    spacer: bool,
+}
+
+impl PinnedRows {
+    /// Rows above the list's input.
+    fn above_input(self) -> u16 {
+        1 + u16::from(self.hint)
+            + 2 * u16::from(self.sides)
+            + u16::from(self.note)
+            + u16::from(self.spacer)
+    }
+
+    fn total(self) -> u16 {
+        self.above_input() + 2
+    }
+}
 
 /// Rects captured during render for click hit-testing.
 pub struct ThemePickerLayout {
     pub esc_rect: Option<Rect>,
-    pub toggle_rect: Option<Rect>,
+    pub appearance_rect: Option<Rect>,
+    /// Auto's two rows, with the side each one selects.
+    pub side_rects: Vec<(Rect, AppearanceMode)>,
 }
 
 /// Build the theme list, focused on `current`; `PreserveByIdentity` keeps the
@@ -48,21 +147,20 @@ pub fn build_theme_list(themes: Vec<String>, current: &str) -> SearchableList<St
     list
 }
 
-/// Render the theme-picker modal.  `current` is the theme active when the
-/// picker opened (drives the `current` suffix); `mode` is the live appearance mode.
+/// Render the theme-picker modal.
 pub fn render_theme_picker(
     list: &mut SearchableList<String>,
     area: Rect,
     buf: &mut Buffer,
     theme: &Theme,
     cursor_visible: bool,
-    mode: AppearanceMode,
-    current: &str,
+    chrome: &ThemePickerChrome<'_>,
 ) -> ThemePickerLayout {
+    let pinned = chrome.pinned(area.height);
+    let pinned_top = pinned.total();
     let content_width = theme_picker_content_width(list.items())
         .max(NO_MATCHES_WIDTH)
-        .max(toggle_row_width())
-        .max(MODE_HINT_LABEL.chars().count() as u16)
+        .max(chrome.width())
         .max(PLACEHOLDER.chars().count() as u16 + 2);
     let total_rows = list.visible_len() as u16;
     let geom = anchor_searchable_modal(
@@ -70,7 +168,7 @@ pub fn render_theme_picker(
         content_width,
         total_rows,
         MAX_LIST_ROWS,
-        PINNED_TOP,
+        pinned_top,
         0,
         0,
     );
@@ -86,75 +184,85 @@ pub fn render_theme_picker(
         },
     );
     let inner = frame.body;
-    if inner.height < PINNED_TOP + 1 || inner.width == 0 {
+    if inner.height < pinned_top + 1 || inner.width == 0 {
         return ThemePickerLayout {
             esc_rect: frame.esc_hit_rect,
-            toggle_rect: None,
+            appearance_rect: None,
+            side_rects: Vec::new(),
         };
     }
 
-    let toggle_y = inner.y;
-    let dark_on = mode == AppearanceMode::Dark;
-    let label_w = MODE_LABEL.chars().count() as u16;
-    let slider_w = controls::toggle_width() as u16;
-    let total_w = label_w + MODE_LABEL_GAP_W + slider_w;
-    let toggle_x = inner
-        .x
-        .saturating_add(inner.width.saturating_sub(total_w) / 2);
-    let mut toggle_spans = vec![Span::styled(
-        format!("{MODE_LABEL}{}", " ".repeat(MODE_LABEL_GAP_W as usize)),
-        theme.modal_item,
-    )];
-    toggle_spans.extend(controls::toggle_spans(dark_on, false, false, theme));
-    fill_row(buf, inner, toggle_y, theme);
-    Paragraph::new(Line::from(toggle_spans))
-        .style(theme.modal_bg)
-        .render(
-            Rect {
-                x: toggle_x,
-                y: toggle_y,
-                width: total_w,
-                height: 1,
-            },
-            buf,
-        );
-    let toggle_rect = Some(Rect {
-        x: toggle_x + label_w + MODE_LABEL_GAP_W,
-        y: toggle_y,
-        width: slider_w,
-        height: 1,
-    });
-
-    let hint_y = inner.y + 1;
-    let hint_len = MODE_HINT_LABEL.chars().count() as u16;
-    let hint_x = inner
-        .x
-        .saturating_add(inner.width.saturating_sub(hint_len) / 2);
-    fill_row(buf, inner, hint_y, theme);
-    let hint_style = Style::default()
+    let list_top = pinned.above_input();
+    for row in 0..list_top {
+        fill_row(buf, inner, inner.y + row, theme);
+    }
+    let muted = Style::default()
         .fg(theme.palette.text_muted)
         .bg(theme.palette.surface_elevated);
-    Paragraph::new(Line::from(Span::styled(MODE_HINT_LABEL, hint_style)))
-        .style(theme.modal_bg)
-        .render(
-            Rect {
-                x: hint_x,
-                y: hint_y,
-                width: hint_len,
-                height: 1,
-            },
-            buf,
-        );
 
-    fill_row(buf, inner, inner.y + 2, theme);
+    let index = APPEARANCE_SETTINGS
+        .iter()
+        .position(|s| *s == chrome.setting)
+        .unwrap_or(0);
+    let mut spans = vec![Span::styled(APPEARANCE_LABEL, theme.modal_item)];
+    spans.extend(controls::pill_spans(
+        &APPEARANCE_LABELS,
+        index,
+        false,
+        false,
+        theme,
+    ));
+    let row = render_centered(buf, inner, inner.y, Line::from(spans), theme);
+    let label_w = APPEARANCE_LABEL.width() as u16;
+    let appearance_rect = Some(Rect {
+        x: row.x + label_w,
+        width: row.width.saturating_sub(label_w),
+        ..row
+    });
+
+    let mut y = inner.y + 1;
+    if pinned.hint {
+        let hint = Line::from(Span::styled(chrome.hint(), muted));
+        render_centered(buf, inner, y, hint, theme);
+        y += 1;
+    }
+
+    let mut side_rects = Vec::new();
+    if let Some(sides) = &chrome.sides {
+        for (label, name, side) in [
+            ("Dark", sides.dark, AppearanceMode::Dark),
+            ("Light", sides.light, AppearanceMode::Light),
+        ] {
+            let rect = Rect {
+                y,
+                height: 1,
+                ..inner
+            };
+            let line = format_modal_row(
+                label,
+                name,
+                side == sides.editing,
+                false,
+                theme,
+                RowLayout::FixedPad(SIDE_LABEL_W),
+            );
+            Paragraph::new(line).style(theme.modal_bg).render(rect, buf);
+            side_rects.push((rect, side));
+            y += 1;
+        }
+        if pinned.note {
+            let note = Line::from(Span::styled(NOT_REPORTED_NOTE, muted));
+            render_centered(buf, inner, y, note, theme);
+        }
+    }
 
     let list_area = Rect {
         x: inner.x,
-        y: inner.y + 3,
+        y: inner.y + list_top,
         width: inner.width,
-        height: inner.height - 3,
+        height: inner.height - list_top,
     };
-    let current = current.to_owned();
+    let current = chrome.current;
     list.render(
         list_area,
         buf,
@@ -172,7 +280,11 @@ pub fn render_theme_picker(
                 focused,
                 width,
             } => {
-                let suffix = if *item == current { "current" } else { "" };
+                let suffix = if item.as_str() == current {
+                    "current"
+                } else {
+                    ""
+                };
                 format_modal_row(
                     item,
                     suffix,
@@ -190,7 +302,8 @@ pub fn render_theme_picker(
 
     ThemePickerLayout {
         esc_rect: frame.esc_hit_rect,
-        toggle_rect,
+        appearance_rect,
+        side_rects,
     }
 }
 
@@ -208,8 +321,17 @@ fn fill_row(buf: &mut Buffer, inner: Rect, y: u16, theme: &Theme) {
     );
 }
 
-fn toggle_row_width() -> u16 {
-    MODE_LABEL.chars().count() as u16 + MODE_LABEL_GAP_W + controls::toggle_width() as u16
+/// Paint `line` centered on row `y`, clipped to `inner`; returns the cells it took.
+fn render_centered(buf: &mut Buffer, inner: Rect, y: u16, line: Line<'_>, theme: &Theme) -> Rect {
+    let width = (line.width() as u16).min(inner.width);
+    let rect = Rect {
+        x: inner.x + (inner.width - width) / 2,
+        y,
+        width,
+        height: 1,
+    };
+    Paragraph::new(line).style(theme.modal_bg).render(rect, buf);
+    rect
 }
 
 fn theme_picker_content_width(themes: &[String]) -> u16 {
@@ -235,6 +357,53 @@ mod tests {
             "Dracula".to_owned(),
             "Tokyo Night".to_owned(),
         ]
+    }
+
+    /// Every row the picker needs is on screen down to 10 rows, in Auto as in a pinned mode.
+    #[test]
+    fn a_short_terminal_drops_the_informational_rows_first() {
+        let theme = Theme::default();
+        let render = |height: u16, auto: bool| {
+            let area = Rect::new(0, 0, 60, height);
+            let mut buf = Buffer::empty(area);
+            let chrome = ThemePickerChrome {
+                setting: if auto {
+                    AppearanceSetting::Auto
+                } else {
+                    AppearanceSetting::Dark
+                },
+                sides: auto.then_some(ThemeSides {
+                    dark: "Nord",
+                    light: "GitHub Light",
+                    editing: AppearanceMode::Dark,
+                    scheme_reported: false,
+                }),
+                current: "Ayu",
+            };
+            let mut list = build_theme_list(themes(), "Ayu");
+            let layout = render_theme_picker(&mut list, area, &mut buf, &theme, true, &chrome);
+            let text: String = (0..height)
+                .flat_map(|y| (0..60).map(move |x| (x, y)))
+                .map(|at| buf[at].symbol())
+                .collect();
+            (text, layout)
+        };
+        for (height, note, hint) in [
+            (13, true, true),
+            (12, false, true),
+            (11, false, false),
+            (10, false, false),
+        ] {
+            let (text, layout) = render(height, true);
+            assert_eq!(text.contains(NOT_REPORTED_NOTE), note, "{height}");
+            assert_eq!(text.contains(AUTO_HINT), hint, "{height}");
+            for needle in ["Appearance", "Nord", "GitHub Light", PLACEHOLDER, "Ayu"] {
+                assert!(text.contains(needle), "{needle} at {height}: {text}");
+            }
+            assert_eq!(layout.side_rects.len(), 2);
+        }
+        let (text, _) = render(10, false);
+        assert!(text.contains(PINNED_HINT) && text.contains("Ayu"), "{text}");
     }
 
     #[test]

@@ -44,17 +44,22 @@ Saving from inside edamame **preserves your comments, blank lines, and section o
 
 | Key | Type | Default | Where |
 |---|---|---|---|
-| `theme` | string | `"Edamame"` | Theme picker |
-| `appearance` | `"dark"` \| `"light"` | `"dark"` | Theme picker |
+| `theme` | string: one theme, or a light and a dark one | `"Edamame"` | Theme picker |
+| `appearance` | `"dark"` \| `"light"` \| `"auto"` | `"dark"` | Theme picker |
 
 ```toml
-theme = "Edamame"
-appearance = "dark"
+theme = "light:GitHub Light,dark:Nord"
+appearance = "auto"
 ```
 
 `theme` is a built-in name or the filename stem of a file in `themes/`. See [themes.md](themes.md) for the full list and how to write your own.
 
-`appearance` filters the theme picker to matching themes and decides which counterpart is previewed when you flip modes. It does not itself change colors.
+To use different themes for light and dark, name both, in either order: `theme = "light:<name>,dark:<name>"`. `appearance` then decides which one is used:
+
+- `"dark"` or `"light"` always uses that one.
+- `"auto"` follows your terminal's color scheme. It needs [a terminal that reports it](terminal-compatibility.md#light-and-dark); in any other, edamame uses the dark theme.
+
+With a single theme name, that theme is used whatever `appearance` says.
 
 Change both from the theme picker: `Ctrl-P` → "Switch theme". There is no default chord for it, and no Appearance row in the settings overlay.
 

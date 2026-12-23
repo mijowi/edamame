@@ -15,7 +15,7 @@ use super::types::{Modal, ModalOutcome, ModalRenderCtx};
 use super::ExportSuccessModal;
 use crate::app::App;
 use crate::config::theme::list_theme_names;
-use crate::config::{Config, Theme, ThemeFile};
+use crate::config::{AppearanceMode, Config, Theme, ThemeFile};
 use crate::ui::{ExportThemeResponse, ExportThemeState, ExportThemeView, ModalKind};
 
 pub struct ExportThemeModal {
@@ -88,11 +88,11 @@ impl Modal for ExportThemeModal {
 
 /// Resolve `source` into a serializable `ThemeFile`, via the in-memory registry
 /// for built-ins and `Config::load_theme` for user themes.
-fn resolve_source_theme(source: &str, truecolor: bool) -> ThemeFile {
+fn resolve_source_theme(source: &str, mode: AppearanceMode, truecolor: bool) -> ThemeFile {
     if let Some(theme) = Theme::builtin(source) {
         (&theme).into()
     } else {
-        let (file, _warnings) = Config::load_theme(source, truecolor);
+        let (file, _warnings) = Config::load_theme(source, mode, truecolor);
         file
     }
 }
@@ -151,12 +151,11 @@ pub(crate) fn write_exported_theme(
 }
 
 /// Serialize the source theme, write it under `<config_dir>/themes/`, persist
-/// `config.theme`, reapply, and open the success modal.
+/// the choice, reapply, and open the success modal.
 ///
-/// The persist goes through [`Config::set_theme`], never a bare field
-/// assignment: under an indexed-color downgrade `Config::save` writes
-/// `theme_downgraded_from` in `theme`'s place, so a direct write would be
-/// discarded.  Creating a theme is explicit and outranks our substitution.
+/// The persist goes through [`Config::set_theme`], never a bare assignment to
+/// `config.theme`, which is not saved.  With a dark / light pair the new theme
+/// takes the side in effect, so it is on screen at once.
 fn perform_export(app: &mut App, source: String, new_name: String) {
     // Refused rather than done in memory: a custom theme *is* the file, so with
     // the write suppressed `set_theme` + `apply` would name a theme
@@ -170,7 +169,7 @@ fn perform_export(app: &mut App, source: String, new_name: String) {
     }
 
     let truecolor = app.capabilities.color_depth == crate::terminal::ColorDepth::TrueColor;
-    let theme_file = resolve_source_theme(&source, truecolor);
+    let theme_file = resolve_source_theme(&source, app.config.active_mode, truecolor);
 
     let Some(config_dir) = Config::config_dir() else {
         app.notify(
@@ -267,7 +266,7 @@ mod tests {
 
     #[test]
     fn resolve_source_theme_handles_builtin() {
-        let file = resolve_source_theme("Ayu", true);
+        let file = resolve_source_theme("Ayu", AppearanceMode::Dark, true);
         let _round_trip = toml::to_string(&file).expect("builtin theme serialises");
     }
 

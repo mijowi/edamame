@@ -12,15 +12,16 @@ use crossterm::event::{Event, KeyEventKind, MouseEvent, MouseEventKind};
 
 use crate::app::modal;
 use crate::config::sections::{DEFAULT_HANDLER, VIM_HANDLER};
-use crate::config::{Action, Config, KeyBindingOverrides, KeyMap, Theme};
+use crate::config::{Action, AppearanceMode, Config, KeyBindingOverrides, KeyMap, Theme};
 use crate::editor::{edit_ops, EditorState};
 use crate::input::mode_handler::default::DefaultHandler;
 use crate::input::ModeHandler;
-use crate::terminal::ColorDepth;
+use crate::terminal::{ColorDepth, ColorScheme};
 use crate::ui::{settings_overlay, ModalKind};
 
 use super::flash::MessageKind;
 use super::modal::ModalOutcome;
+use super::theme_fallback;
 use super::App;
 
 /// Actions whose handlers are stubs; firing one pops a generic "not implemented" notice.  The
@@ -1577,17 +1578,13 @@ impl App {
         )));
     }
 
-    /// Open the fuzzy-searchable theme picker; selecting a row writes `config.theme`, saves, and
+    /// Open the fuzzy-searchable theme picker; selecting a row sets the theme, saves, and
     /// reapplies the palette live.
     pub fn open_theme_picker(&mut self) {
-        let current = self.config.theme.clone();
-        // Open in the mode that actually contains the current theme (they can disagree after a
-        // hand-edited config.toml), or it is filtered out and "(current)" never renders.
-        let mode =
-            crate::config::theme::theme_appearance(&current).unwrap_or(self.config.appearance);
-        let themes = crate::config::theme::list_theme_names_for_mode(mode);
+        let scheme_reported = self.capabilities.color_scheme.is_some();
         self.modal_stack.push(Box::new(modal::ThemePickerModal::new(
-            themes, current, mode,
+            &self.config,
+            scheme_reported,
         )));
     }
 
@@ -1693,6 +1690,33 @@ impl App {
             .push(Box::new(modal::WidthInjectionWarning::new()));
     }
 
+    /// The terminal reported its color scheme: remember it, and switch theme if `appearance` is
+    /// Auto and the mode changed.
+    ///
+    /// Called after an external editor returns.  Live reports (mode 2031) belong here too, once
+    /// crossterm can deliver them; see [`crate::terminal::color_scheme`].
+    pub(super) fn set_color_scheme(&mut self, scheme: ColorScheme) {
+        self.capabilities.color_scheme = Some(scheme);
+        // The picker is previewing; it syncs when it closes.
+        if !self.modal_stack.contains::<modal::ThemePickerModal>() {
+            self.sync_active_theme();
+        }
+    }
+
+    /// Bring the theme in line with the mode `appearance` now resolves to.  A no-op while that
+    /// mode is unchanged, so it never undoes a theme picked over the indexed-color substitution.
+    pub(super) fn sync_active_theme(&mut self) {
+        let reported = theme_fallback::reported_mode(&self.capabilities);
+        if self.config.appearance.resolve(reported) == self.config.active_mode {
+            return;
+        }
+        let previous = self.config.theme.clone();
+        theme_fallback::activate(&mut self.config, &self.capabilities);
+        if self.config.theme != previous {
+            self.apply_active_theme();
+        }
+    }
+
     /// Reload the theme named by `self.config.theme`, leak it into `'static`, and swap it onto
     /// `self.theme` and the editor.  Loader warnings surface via `ConfigWarningModal`, which
     /// renders above the settings overlay.
@@ -1703,8 +1727,14 @@ impl App {
     /// `Box::leak`.  Each theme change leaks one fresh allocation — a few KB, user-initiated — so
     /// even aggressive cycling accumulates at most a few MB per session.
     pub(super) fn apply_active_theme(&mut self) {
+        self.apply_theme_as(self.config.active_mode);
+    }
+
+    /// [`Self::apply_active_theme`] with a fallback of `mode`'s appearance if the theme can't be
+    /// read: the theme picker previews the side that isn't in effect.
+    pub(super) fn apply_theme_as(&mut self, mode: AppearanceMode) {
         let truecolor = self.capabilities.color_depth == ColorDepth::TrueColor;
-        let (theme_file, warnings) = Config::load_theme(&self.config.theme, truecolor);
+        let (theme_file, warnings) = Config::load_theme(&self.config.theme, mode, truecolor);
         let monochrome = self.capabilities.color_depth == ColorDepth::NoColor;
         let new_theme: &'static Theme =
             Box::leak(Box::new(Theme::from_file(&theme_file, monochrome)));

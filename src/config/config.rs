@@ -8,16 +8,21 @@ use super::init::{ensure_default_files_in, REFERENCE_CONFIG_TOML};
 use super::keymap::KeyBindingOverrides;
 use super::persistence::config_writes_allowed;
 use super::readers::{
-    fallback_theme, fallback_theme_name, read_keybindings, read_main_config, read_theme_named,
+    fallback_theme, fallback_theme_name, fallback_theme_name_for, read_keybindings,
+    read_main_config, read_theme_named, read_theme_or,
 };
 pub use super::sections::{
-    AppearanceMode, CustomExportEntry, DevConfig, EditorConfig, ExportConfig, FiguresConfig,
-    FiguresEnabled, ImagesConfig, ImagesEnabled, ModalConfig, RemoteImagePolicy, TableConfig,
+    AppearanceMode, AppearanceSetting, CustomExportEntry, DevConfig, EditorConfig, ExportConfig,
+    FiguresConfig, FiguresEnabled, ImagesConfig, ImagesEnabled, ModalConfig, RemoteImagePolicy,
+    TableConfig,
 };
 use super::state::State;
 use super::theme::Theme;
+use super::theme_choice::ThemeChoice;
 use super::theme_file::ThemeFile;
 pub use super::warnings::{ConfigWarning, WarningKind};
+
+const DEFAULT_THEME: &str = "Edamame";
 
 /// Top-level `config.toml` — editor/rendering settings and the active theme's name.
 /// Keybinding overrides live in `keybindings.toml`, theme style tables in
@@ -25,22 +30,27 @@ pub use super::warnings::{ConfigWarning, WarningKind};
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
-    /// Active theme: a `BUILTIN_THEMES` name resolves to a compiled-in palette, anything
-    /// else to `themes/<theme>.toml`.  A missing file falls back to a capability-appropriate
-    /// built-in (see [`fallback_theme_name`]).
-    pub theme: String,
-    /// Session-only stash of the user's on-disk theme name, set when the startup
-    /// indexed-color downgrade replaced [`Self::theme`].
+    /// The user's choice: the `theme` key, and the only theme field that is saved.  Change it
+    /// through [`Config::set_theme`].
+    #[serde(rename = "theme")]
+    pub theme_choice: ThemeChoice,
+    /// The theme in effect, so every consumer agrees with what is on screen: a `BUILTIN_THEMES`
+    /// name resolves to a compiled-in palette, anything else to `themes/<theme>.toml`.
     ///
-    /// `theme` carries the *effective* name so every consumer agrees with what is on
-    /// screen; [`Config::save`] writes this stashed name back in its place, so a session
-    /// downgraded for a weaker terminal never rewrites the theme chosen for a better one.
-    /// An explicit choice clears it via [`Config::set_theme`].
+    /// Session-only: derived from [`Self::theme_choice`] by [`Config::activate`], then possibly
+    /// replaced by the indexed-color downgrade or the theme picker's live preview, neither of
+    /// which may reach disk.
+    #[serde(skip)]
+    pub theme: String,
+    /// The mode [`Self::appearance`] resolved to at the last [`Config::activate`].  Session-only.
+    #[serde(skip)]
+    pub active_mode: AppearanceMode,
+    /// The chosen theme that the indexed-color downgrade replaced in [`Self::theme`], while it is
+    /// in effect.  Session-only.
     #[serde(skip)]
     pub theme_downgraded_from: Option<String>,
-    /// Filters the theme picker and picks the counterpart previewed on a mode toggle;
-    /// does not by itself change the active theme.
-    pub appearance: AppearanceMode,
+    /// Which side of a dark / light pair to use.  A single theme is used under either.
+    pub appearance: AppearanceSetting,
     pub editor: EditorConfig,
     pub modal: ModalConfig,
     pub table: TableConfig,
@@ -63,9 +73,11 @@ pub struct Config {
 impl Default for Config {
     fn default() -> Self {
         Self {
-            theme: "Edamame".into(),
+            theme_choice: ThemeChoice::Single(DEFAULT_THEME.into()),
+            theme: DEFAULT_THEME.into(),
+            active_mode: AppearanceMode::default(),
             theme_downgraded_from: None,
-            appearance: AppearanceMode::default(),
+            appearance: AppearanceSetting::default(),
             editor: EditorConfig::default(),
             modal: ModalConfig::default(),
             table: TableConfig::default(),
@@ -99,10 +111,7 @@ impl LoadedConfig {
     /// settings overlay and theme picker report the theme actually on screen.
     pub fn builtin_defaults(truecolor: bool) -> Self {
         Self {
-            config: Config {
-                theme: fallback_theme_name(truecolor).to_owned(),
-                ..Config::default()
-            },
+            config: Config::with_theme(fallback_theme_name(truecolor)),
             keybindings: KeyBindingOverrides::default(),
             theme: (&fallback_theme(truecolor)).into(),
             state: State::default(),
@@ -112,6 +121,15 @@ impl LoadedConfig {
 }
 
 impl Config {
+    /// The defaults with a single `theme`.
+    pub fn with_theme(theme: &str) -> Self {
+        Self {
+            theme_choice: ThemeChoice::Single(theme.to_owned()),
+            theme: theme.to_owned(),
+            ..Self::default()
+        }
+    }
+
     /// Read `config.toml`, `keybindings.toml`, and `themes/<name>.toml` from the XDG
     /// config directory, defaulting for anything missing.
     ///
@@ -124,6 +142,10 @@ impl Config {
     /// a perpetual warning from a stale theme name), `false` on the external-editor
     /// reload, where the user may have just typed a name for a theme they have yet to
     /// install.
+    ///
+    /// The terminal hasn't been asked for its color scheme yet, so `Auto` resolves as if it had
+    /// reported nothing; `App` activates again once it knows.  Both sides of a pair are checked
+    /// here all the same, so a problem with either is reported at once.
     pub fn load(truecolor: bool, persist_fallback: bool) -> Result<LoadedConfig> {
         let dir = Self::config_dir();
         let mut warnings = Vec::new();
@@ -135,19 +157,16 @@ impl Config {
             Some(d) => read_keybindings(&d.join("keybindings.toml"), &mut warnings),
             None => KeyBindingOverrides::default(),
         };
-        let (theme, fallback) = match &dir {
-            Some(d) => read_theme_named(d, &config.theme, truecolor, &mut warnings),
-            None => (ThemeFile::default(), None),
+        let (theme, replaced) = match &dir {
+            Some(d) => read_chosen_theme(d, &mut config, truecolor, &mut warnings),
+            None => (ThemeFile::default(), false),
         };
-        if let Some(name) = fallback {
-            config.theme = name;
-            if persist_fallback {
-                if let Err(e) = config.save() {
-                    tracing::warn!(
-                        error = %e,
-                        "failed to persist theme fallback to config.toml",
-                    );
-                }
+        if replaced && persist_fallback {
+            if let Err(e) = config.save() {
+                tracing::warn!(
+                    error = %e,
+                    "failed to persist theme fallback to config.toml",
+                );
             }
         }
         // Migrate the on-disk `config.toml` so it matches the current spelling.  Gated on the same
@@ -192,30 +211,24 @@ impl Config {
         Self::config_dir().map(|d| d.join("config.toml"))
     }
 
-    /// Commit an *explicit* theme choice, clearing [`Self::theme_downgraded_from`] so a
-    /// theme picked while the indexed-color downgrade is in effect outranks the
-    /// substitution and reaches disk.
+    /// Commit an *explicit* theme choice, for the mode in effect: a pair keeps its other side.
+    /// It outranks an indexed-color downgrade, so that is cleared.
     ///
-    /// Deliberately NOT used by the picker's live-preview writes: `Esc` restores the
-    /// pre-open name, so clearing the stash there would drop the downgrade on a cancel.
+    /// Not for the picker's live preview, which writes [`Self::theme`] alone.
     pub fn set_theme(&mut self, name: String) {
+        self.theme_choice
+            .set_for_mode(self.active_mode, name.clone());
         self.theme = name;
         self.theme_downgraded_from = None;
     }
 
-    /// `self` with a session-only indexed-color downgrade undone, so `theme` carries the
-    /// user's own choice.  `save_merge` overwrites every key it finds, so without this a
-    /// downgraded session would write `256 Dark` over the theme picked on a truecolor
-    /// terminal — one `config.toml` is typically shared between both.
-    fn as_written(&self) -> Config {
-        match &self.theme_downgraded_from {
-            Some(original) => Config {
-                theme: original.clone(),
-                theme_downgraded_from: None,
-                ..self.clone()
-            },
-            None => self.clone(),
-        }
+    /// Put the choice into effect, given what the terminal reports: resolves
+    /// [`Self::appearance`] and resets [`Self::theme`] to the matching chosen theme, undoing any
+    /// preview or downgrade.
+    pub fn activate(&mut self, reported: Option<AppearanceMode>) {
+        self.active_mode = self.appearance.resolve(reported);
+        self.theme = self.theme_choice.for_mode(self.active_mode).to_owned();
+        self.theme_downgraded_from = None;
     }
 
     /// Persist to `config.toml` only — never `keybindings.toml` or a theme file, which
@@ -236,7 +249,7 @@ impl Config {
                 format!("Failed to create config directory: {}", parent.display())
             })?;
         }
-        let output = save_merge(&self.as_written(), &path)?;
+        let output = save_merge(self, &path)?;
         std::fs::write(&path, output)
             .with_context(|| format!("Failed to write config file: {}", path.display()))?;
         Ok(())
@@ -268,20 +281,69 @@ impl Config {
 
     /// Read one named theme from `themes/<name>.toml`, with any non-fatal warnings for
     /// the caller to surface in the same modal startup uses.  A built-in resolves without
-    /// the disk; anything else unreadable falls back to [`fallback_theme`].  The live
-    /// theme-change path, so the settings overlay validates through the same pipeline as
-    /// [`Config::load`].
-    pub fn load_theme(name: &str, truecolor: bool) -> (ThemeFile, Vec<ConfigWarning>) {
+    /// the disk; anything else unreadable falls back to a built-in of `mode`'s appearance.
+    /// The live theme-change path, so the settings overlay validates through the same pipeline
+    /// as [`Config::load`].
+    pub fn load_theme(
+        name: &str,
+        mode: AppearanceMode,
+        truecolor: bool,
+    ) -> (ThemeFile, Vec<ConfigWarning>) {
         let mut warnings = Vec::new();
+        let fallback = fallback_theme_name_for(mode, truecolor);
         let theme_file = match Self::config_dir() {
             // The fallback signal is dropped: it only matters at startup, where
             // `Config::load` rewrites `config.toml`.  Here the substitution is transient,
             // so retrying recovers the original choice once the file reappears.
-            Some(dir) => read_theme_named(&dir, name, truecolor, &mut warnings).0,
-            None => (&Theme::builtin(name).unwrap_or_else(|| fallback_theme(truecolor))).into(),
+            Some(dir) => read_theme_or(&dir, name, fallback, &mut warnings).0,
+            None => (&Theme::builtin(name)
+                .or_else(|| Theme::builtin(fallback))
+                .expect("the fallback is a built-in"))
+                .into(),
         };
         (theme_file, warnings)
     }
+}
+
+/// Read the theme `config` starts with, after checking every theme it names.  A missing one is
+/// replaced in `config.theme_choice` by a built-in of the same appearance; the flag says whether
+/// that happened.
+fn read_chosen_theme(
+    dir: &Path,
+    config: &mut Config,
+    truecolor: bool,
+    warnings: &mut Vec<ConfigWarning>,
+) -> (ThemeFile, bool) {
+    let mut replaced = false;
+    let theme = match &mut config.theme_choice {
+        ThemeChoice::Single(name) => {
+            let (file, fallback) = read_theme_named(dir, name, truecolor, warnings);
+            if let Some(fallback) = fallback {
+                *name = fallback;
+                replaced = true;
+            }
+            file
+        }
+        ThemeChoice::Pair { dark, light } => {
+            let mut read = |mode, name: &mut String| {
+                let substitute = fallback_theme_name_for(mode, truecolor);
+                let (file, fallback) = read_theme_or(dir, name, substitute, warnings);
+                if let Some(fallback) = fallback {
+                    *name = fallback;
+                    replaced = true;
+                }
+                file
+            };
+            let dark = read(AppearanceMode::Dark, dark);
+            let light = read(AppearanceMode::Light, light);
+            match config.active_mode {
+                AppearanceMode::Dark => dark,
+                AppearanceMode::Light => light,
+            }
+        }
+    };
+    config.activate(None);
+    (theme, replaced)
 }
 
 // ── config directory resolution ───────────────────────────────────────────────
@@ -604,10 +666,7 @@ mod tests {
         let _xdg = crate::test_env::EnvGuard::set("XDG_CONFIG_HOME", dir.path());
 
         let path = dir.path().join("edamame/config.toml");
-        let config = Config {
-            theme: "Nord".to_owned(),
-            ..Config::default()
-        };
+        let config = Config::with_theme("Nord");
 
         {
             let _suppressed = SuppressGuard::new();
@@ -718,7 +777,8 @@ mod tests {
 
 [editor]
 "#;
-        let config: Config = toml::from_str(toml).expect("deserialize");
+        let mut config: Config = toml::from_str(toml).expect("deserialize");
+        config.activate(None);
         assert_eq!(config.theme, "catppuccin");
     }
 
@@ -1212,6 +1272,111 @@ extension = "pdf"
         );
     }
 
+    // ── dark / light pairs ─────────────────────────────────────────────────
+
+    /// Write `config` into a tempdir and read its theme choice back as [`Config::load`] does.
+    fn load_chosen(config: &str, truecolor: bool) -> (Config, ThemeFile, bool, Vec<ConfigWarning>) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        std::fs::write(&path, config).unwrap();
+        let mut warnings = Vec::new();
+        let mut config = read_main_config(&path, &mut warnings);
+        let (theme, replaced) =
+            read_chosen_theme(dir.path(), &mut config, truecolor, &mut warnings);
+        (config, theme, replaced, warnings)
+    }
+
+    fn pair(dark: &str, light: &str) -> ThemeChoice {
+        ThemeChoice::Pair {
+            dark: dark.to_owned(),
+            light: light.to_owned(),
+        }
+    }
+
+    #[test]
+    fn appearance_picks_the_side_of_a_pair() {
+        use AppearanceMode::{Dark, Light};
+        for (appearance, reported, want) in [
+            ("dark", Some(Light), "Nord"),
+            ("light", Some(Dark), "GitHub Light"),
+            ("auto", Some(Dark), "Nord"),
+            ("auto", Some(Light), "GitHub Light"),
+            ("auto", None, "Nord"),
+        ] {
+            let toml =
+                format!("theme = \"light:GitHub Light,dark:Nord\"\nappearance = \"{appearance}\"");
+            let mut config: Config = toml::from_str(&toml).expect("deserialize");
+            config.activate(reported);
+            assert_eq!(config.theme, want, "{appearance} {reported:?}");
+        }
+    }
+
+    #[test]
+    fn a_single_theme_is_used_under_every_appearance() {
+        let mut config = Config::with_theme("Nord");
+        config.appearance = AppearanceSetting::Auto;
+        config.activate(Some(AppearanceMode::Light));
+        assert_eq!(config.theme, "Nord");
+    }
+
+    #[test]
+    fn loading_reads_the_theme_of_the_pinned_side() {
+        let _lock = crate::test_env::env_lock();
+        let (config, theme, replaced, warnings) = load_chosen(
+            "theme = \"light:GitHub Light,dark:Nord\"\nappearance = \"light\"\n",
+            true,
+        );
+        assert_eq!(config.theme, "GitHub Light");
+        let theme: Theme = (&theme).into();
+        assert_eq!(theme.h1, Theme::builtin("GitHub Light").unwrap().h1);
+        assert!(!replaced && warnings.is_empty());
+    }
+
+    /// Each side falls back to a built-in of its own appearance, even the one not in use.
+    #[test]
+    fn a_missing_side_of_a_pair_is_replaced_alone() {
+        let _lock = crate::test_env::env_lock();
+        for (toml, truecolor, want) in [
+            ("light:gone,dark:Nord", true, pair("Nord", "256 Light")),
+            (
+                "light:GitHub Light,dark:gone",
+                true,
+                pair("Edamame", "GitHub Light"),
+            ),
+            (
+                "light:GitHub Light,dark:gone",
+                false,
+                pair("256 Dark", "GitHub Light"),
+            ),
+        ] {
+            let (config, _, replaced, warnings) =
+                load_chosen(&format!("theme = \"{toml}\"\n"), truecolor);
+            assert_eq!(config.theme_choice, want);
+            assert!(replaced);
+            assert_eq!(warnings.len(), 1, "{warnings:?}");
+        }
+    }
+
+    /// Neither the downgrade nor the resolved side may replace the pair on disk.
+    #[test]
+    fn a_pair_is_saved_as_chosen_whatever_is_on_screen() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        std::fs::write(&path, "theme = \"x\" # mine\nappearance = \"dark\"\n").unwrap();
+        let mut config = Config {
+            theme_choice: pair("Dracula", "GitHub Light"),
+            appearance: AppearanceSetting::Auto,
+            ..Config::default()
+        };
+        config.activate(Some(AppearanceMode::Dark));
+        config.theme = "256 Dark".into();
+        config.theme_downgraded_from = Some("Dracula".into());
+        assert_eq!(
+            save_merge(&config, &path).expect("merge ok"),
+            "theme = \"light:GitHub Light,dark:Dracula\" # mine\nappearance = \"auto\"\n"
+        );
+    }
+
     // ── save_merge: comment-preserving in-place update ─────────────────────
 
     /// An unchanged config round-trips verbatim: comments survive, no clutter appended.
@@ -1225,9 +1390,9 @@ extension = "pdf"
         let config = Config {
             theme: "256 Dark".into(),
             theme_downgraded_from: Some("Dracula".into()),
-            ..Config::default()
+            ..Config::with_theme("Dracula")
         };
-        let out = save_merge(&config.as_written(), &path).expect("merge ok");
+        let out = save_merge(&config, &path).expect("merge ok");
         assert!(out.contains("Dracula"), "user's theme must survive: {out}");
         assert!(!out.contains("256 Dark"), "downgrade must not leak: {out}");
     }
@@ -1239,11 +1404,8 @@ extension = "pdf"
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("config.toml");
         std::fs::write(&path, "theme = \"Dracula\"\n").unwrap();
-        let config = Config {
-            theme: "Nord".into(),
-            ..Config::default()
-        };
-        let out = save_merge(&config.as_written(), &path).expect("merge ok");
+        let config = Config::with_theme("Nord");
+        let out = save_merge(&config, &path).expect("merge ok");
         assert!(out.contains("Nord"), "{out}");
     }
 
@@ -1253,12 +1415,12 @@ extension = "pdf"
         let mut config = Config {
             theme: "256 Dark".into(),
             theme_downgraded_from: Some("Dracula".into()),
-            ..Config::default()
+            ..Config::with_theme("Dracula")
         };
         config.set_theme("256 Light".into());
         assert_eq!(config.theme, "256 Light");
         assert!(config.theme_downgraded_from.is_none());
-        assert_eq!(config.as_written().theme, "256 Light");
+        assert_eq!(config.theme_choice, ThemeChoice::Single("256 Light".into()));
     }
 
     #[test]
@@ -1306,7 +1468,6 @@ show_buttons = true
 
         // Validation is non-mutating, so the in-memory config still carries the entry.
         let config = Config {
-            theme: "Nord".to_owned(),
             export: ExportConfig {
                 custom: vec![CustomExportEntry {
                     name: "PDF".to_owned(),
@@ -1335,10 +1496,7 @@ theme = \"Edamame\" # active theme
 appearance = \"dark\"
 ";
         std::fs::write(&path, annotated).unwrap();
-        let config = Config {
-            theme: "catppuccin".to_string(),
-            ..Config::default()
-        };
+        let config = Config::with_theme("catppuccin");
         let out = save_merge(&config, &path).expect("merge ok");
         assert!(out.contains("theme = \"catppuccin\""));
         assert!(out.contains("# active theme"));
@@ -1365,7 +1523,7 @@ appearance = \"dark\"
                 enabled: FiguresEnabled::Always,
                 ..FiguresConfig::default()
             },
-            ..Config::default()
+            ..Config::with_theme("Nord")
         };
         let out = toml::to_string_pretty(&config).expect("serialize");
         assert!(out.contains("[figures]"), "expected [figures] in:\n{out}");
@@ -1641,15 +1799,14 @@ appearance = \"dark\"
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("config.toml");
         let config = Config {
-            theme: "Dracula".into(),
             modal: ModalConfig {
                 handler: "vim".into(),
             },
-            ..Default::default()
+            ..Config::with_theme("Dracula")
         };
         let out = save_merge(&config, &path).expect("merge ok");
         let round: Config = toml::from_str(&out).expect("parses");
-        assert_eq!(round.theme, "Dracula");
+        assert_eq!(round.theme_choice, ThemeChoice::Single("Dracula".into()));
         assert_eq!(round.modal.handler, "vim");
         assert!(out.contains("# edamame configuration"));
         assert!(out.contains("# Active theme"));

@@ -8,9 +8,10 @@
 # inside edamame are written back here, preserving your comments, order, and spacing.
 
 # Active theme — a built-in name or the stem of a themes/<name>.toml file.  See docs/themes.md.
+# To have `appearance` choose between two themes, name both: "light:GitHub Light,dark:Nord".
 theme = "Edamame"
 
-# Appearance mode for the theme picker: "dark" or "light".
+# "dark" | "light" | "auto".  "auto" follows the terminal, if it reports its color scheme.
 appearance = "dark"
 
 # ── Editor ────────────────────────────────────────────────────────────────────

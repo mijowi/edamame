@@ -10,7 +10,13 @@ edamame ships 27 themes and lets you write your own.
 
 ![Cycling through themes in the picker, each previewing live on the document behind it](https://raw.githubusercontent.com/mijowi/mijowi.com/refs/heads/main/edamame/media/switch_theme.gif)
 
-The **"Dark mode"** slider in the picker filters the list and sets `appearance` in your config. Themes that come in matching pairs — Solarized Dark and Light, GitHub Dark and Light, and so on — swap to their counterpart when you flip it.
+**Appearance** at the top of the picker is Auto, Dark, or Light. Change it with `←` and `→`, or click it. Dark and Light list only matching themes. Themes that come in matching pairs — Solarized Dark and Light, GitHub Dark and Light, and so on — swap to their counterpart when you switch.
+
+### Following your terminal's light and dark mode
+
+Set **Appearance** to **Auto** to have edamame use a light theme when your terminal is light and a dark theme when it's dark. The picker then shows both themes: `Tab` (or a click) moves between them, and the list chooses a theme for the selected one. They don't have to be a matching pair. `Enter` saves both.
+
+edamame checks when it starts and when you return from an external editor, so if the terminal changes in between, the theme changes the next time you do either. This needs [a terminal that reports its color scheme](terminal-compatibility.md#light-and-dark).
 
 ## Built-in themes
 
@@ -240,6 +246,8 @@ This does not apply to hex themes, which is nearly all of them.
 ## Troubleshooting
 
 **My theme isn't in the picker.** Check the name isn't a built-in — those are reserved and shadow your file silently. Also check the file is directly inside `themes/` and ends in `.toml`. A theme named `default` is deliberately hidden.
+
+**Auto always uses my dark theme.** Run `edamame --doctor` and check the **Scheme** line. If it says "not reported", your terminal doesn't support this. If it says "dark" while your desktop is light, your terminal is probably reporting its own colors, which haven't changed; kitty and foot work this way. See [terminal-compatibility.md](terminal-compatibility.md#light-and-dark).
 
 **edamame says my theme is missing.** If `theme` names a file that isn't there, edamame falls back to a built-in, warns, and rewrites `config.toml` so it doesn't nag on every launch.
 

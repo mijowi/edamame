@@ -12,6 +12,7 @@ This page covers what depends on the terminal, how to find out what yours suppor
 |---|---|---|
 | Images and diagrams | 24-bit color **and** an image protocol | `[Image: alt text]` placeholders; the document still reads |
 | Most themes | 24-bit color | A 256-color theme is substituted for the session |
+| `appearance = "auto"` | A terminal that reports its color scheme | The dark theme is used |
 | Mouse selection, table handles | Mouse reporting | Keyboard equivalents for everything; table handles are hidden |
 | A handful of chords | The kitty keyboard protocol | Those chords never arrive; use the palette or rebind |
 | Box-drawing and marker glyphs | A UTF-8 locale | Garbled table borders and list markers |
@@ -22,7 +23,7 @@ Three ways, all showing the same five capabilities:
 
 - **The welcome notice.** When you first open edamame, a terminal capabilities summary is displayed in the welcome screen, which shows what your terminal supports. `Ctrl-P` → "Open welcome / terminal setup" reopens the setup screen, which carries the same summary and lets you change the settings that depend on it.
 - **The capabilities notice.** The first time you launch edamame in a terminal it hasn't seen before, it reports what that terminal supports. This appears **once per terminal**, not every launch.
-- **`edamame --doctor`.** This command prints the same summary plus system facts, formatted for pasting into a bug report. See [getting-started.md](getting-started.md#command-line-flags).
+- **`edamame --doctor`.** This command prints the same summary plus the reported color scheme and system facts, formatted for pasting into a bug report. See [getting-started.md](getting-started.md#command-line-flags).
 
 ![The terminal capabilities notice, listing color, image, mouse and keyboard support](https://raw.githubusercontent.com/mijowi/mijowi.com/refs/heads/main/edamame/media/terminal_capabilities.jpg)
 
@@ -39,6 +40,24 @@ Most of the 27 built-in themes pick 24-bit colors, which a 256-color terminal qu
 Most terminals advertise truecolor by setting `COLORTERM=truecolor` (or `24bit`). A few that don't are recognized by their own markers instead — kitty, WezTerm, iTerm2, Ghostty, and Windows Terminal. If yours supports it but edamame reports 256 colors, `COLORTERM` is usually what's missing — check whether it survives your shell startup, and see [tmux and multiplexers](#tmux-and-multiplexers) if you run one.
 
 See [themes.md](themes.md) for the theme list and how to write your own.
+
+### Light and dark
+
+With [`appearance = "auto"`](themes.md#following-your-terminals-light-and-dark-mode), edamame asks the terminal whether it is light or dark (`CSI ? 996 n`) and picks your theme to match. These terminals answer:
+
+- Contour
+- foot
+- Ghostty 1.0 or later
+- kitty 0.38.1 or later
+- Terminals built on VTE 0.82 or later, such as GNOME Terminal
+- tmux 3.6 or later, which guesses from the background color if the terminal it runs in doesn't report a scheme
+- Zellij 0.44.2 or later, when the terminal it runs in reports it
+
+iTerm2 has support too, but some versions ignore the question. At the time of writing, Alacritty, Konsole, WezTerm, and Windows Terminal don't answer it, so Auto uses your dark theme there; set `appearance` to `"light"` or `"dark"` instead.
+
+kitty and foot report the colors they are using, not your desktop's setting. For Auto to follow your desktop, the terminal has to switch its own colors first. kitty does this if you set up its automatic light and dark themes (`light-theme.auto.conf` and `dark-theme.auto.conf`); foot switches only by key binding or signal.
+
+Some terminals, Ghostty among them, report the system's light or dark mode rather than judging their own background. If you use one dark terminal theme all day, Auto can still pick your light theme. Set `appearance = "dark"` in that case.
 
 ## Images and diagrams
 
@@ -161,6 +180,6 @@ Windows Terminal is the usual host for WSL, so the native Windows notes on it ap
 
 **`Ctrl-B` / `Ctrl-I` do nothing, or insert a tab.** The legacy key encoding; see [Keyboard](#keyboard).
 
-**`--doctor` says Images and Keyboard are `unknown`.** Those two are detected by writing a question to the terminal and reading its reply, so both stdout and stdin must be attached to a real terminal. Redirecting either (`edamame --doctor > report.txt`) makes them unanswerable. Copy from the screen instead.
+**`--doctor` says Images, Keyboard, and Scheme are `unknown`.** Those three are detected by writing a question to the terminal and reading its reply, so both stdout and stdin must be attached to a real terminal. Redirecting either (`edamame --doctor > report.txt`) makes them unanswerable. Copy from the screen instead.
 
 **Nothing about my terminal is right.** `edamame --doctor` on an [issue](https://github.com/mijowi/edamame/issues) is the fastest route — it reports what edamame detected and the environment it detected it from.

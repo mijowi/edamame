@@ -10,6 +10,8 @@ Contributors: see [docs/dev/releasing.md](docs/dev/releasing.md) for how these n
 
 ### Added
 
+- edamame can follow your terminal's light or dark mode. Set **Appearance** to **Auto** in the theme picker and choose a theme for each. It works in terminals that report their color scheme, such as Ghostty, kitty, and foot, and updates when edamame starts or you return from an external editor.
+- You can choose separate light and dark themes in `config.toml` with `theme = "light:GitHub Light,dark:Nord"`.
 - `Shift-PageUp` / `Shift-PageDown` extend the selection by a page.
 - `Shift`+click extends the selection to where you click, and holding the button and dragging keeps extending it. `Alt`+click does the same, for terminals such as foot that keep `Shift` with the mouse for their own text selection.
 

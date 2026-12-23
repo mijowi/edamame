@@ -16,7 +16,7 @@ use ratatui::Terminal;
 use crate::app::modal;
 use crate::config;
 use crate::config::{Config, KeyMap, Theme};
-use crate::terminal::ColorDepth;
+use crate::terminal::{color_scheme, ColorDepth};
 use crate::ui::ModalKind;
 
 use super::flash::MessageKind;
@@ -82,12 +82,14 @@ impl App {
                         tracing::warn!(error = %e, "rebuilt KeyMap failed after editor exit");
                     }
                 }
-                // Re-apply the indexed-color substitution before building the theme: the reload
-                // restored the on-disk palette, which on a non-truecolor terminal is exactly
-                // the one swapped away at startup.
-                let mut theme_file = loaded.theme;
-                if let Some(d) = theme_fallback::apply(&mut self.config, &self.capabilities) {
-                    theme_file = d.theme_file;
+                // The reload restored the on-disk palette, ignoring the terminal's color scheme
+                // and, on a non-truecolor terminal, the substitution made at startup.
+                let (theme_file, downgrade) = theme_fallback::activate_loaded(
+                    &mut self.config,
+                    loaded.theme,
+                    &self.capabilities,
+                );
+                if let Some(d) = downgrade {
                     if previous_downgrade.as_deref() != Some(d.configured.as_str()) {
                         self.modal_stack
                             .push(Box::new(modal::ThemeDowngradeModal::new(
@@ -266,6 +268,7 @@ impl App {
         let mouse = self.capabilities.mouse;
         let kbd = self.capabilities.keyboard_enhancement;
         let restore_result = crate::terminal::re_enter(mouse, kbd);
+        let resumed = restore_result.is_ok();
         if let Err(e) = restore_result {
             tracing::error!(error = %e, "failed to re-enter TUI after editor");
             self.notify(format!("Terminal restore failed: {e}"), ModalKind::Error);
@@ -274,6 +277,9 @@ impl App {
         // the read thread paused briefly so those bytes are drained rather than raced.
         std::thread::sleep(Duration::from_millis(30));
         while rx.try_recv().is_ok() {}
+        // The scheme may have changed while the editor was up, and this is the one moment after
+        // startup when the reply can be read: the read thread is still paused.
+        let color_scheme = resumed.then(color_scheme::query).flatten();
         if let Some(p) = self.read_paused.as_ref() {
             p.store(false, Ordering::Release);
         }
@@ -294,6 +300,9 @@ impl App {
         let _ = terminal.clear();
         self.editor.images.invalidate_native_paints();
         self.needs_draw = true;
+        if let Some(scheme) = color_scheme {
+            self.set_color_scheme(scheme);
+        }
 
         ExternalEditorOutcome::Exited(status)
     }

@@ -6,7 +6,7 @@
 //! **The probe needs a real terminal.**  `Capabilities::detect` writes escape sequences and reads
 //! the replies off the tty, so under `edamame --doctor > report.txt` it would pollute the file and
 //! report "no image support" for a terminal that has it.  [`run`] checks `IsTerminal` first and
-//! falls back to [`Capabilities::env_only`], marking the two probe-derived rows
+//! falls back to [`Capabilities::env_only`], marking the probe-derived rows
 //! [`Status::Unknown`] rather than guessing.
 //!
 //! System facts are read from files, never a subprocess (`docs/dev/security-invariants.md`); anything
@@ -20,7 +20,7 @@ use anyhow::Result;
 use super::help::VERSION;
 use crate::config::Config;
 use crate::terminal::{
-    self, active_locale, is_windows_terminal, Capabilities, ColorDepth, TerminalSetup,
+    self, active_locale, is_windows_terminal, Capabilities, ColorDepth, ColorScheme, TerminalSetup,
 };
 use crate::ui::cap_summary::{CapRow, CapSummary};
 
@@ -92,13 +92,13 @@ impl Status {
     }
 }
 
-/// Substituted for the two probe-derived rows when there was no probe.  Deliberately names no
+/// Substituted for the probe-derived rows when there was no probe.  Deliberately names no
 /// stream: [`run`] requires stdout *and* stdin to be terminals, so blaming stdout misleads in the
 /// `echo | edamame --doctor` case.
 const NOT_PROBED: &str = "unknown — needs an interactive terminal";
 
-/// Build the full report text, including the trailing newline.  When `probed` is false the Images
-/// and Keyboard rows — the only two that need the probe — drop to [`Status::Unknown`].
+/// Build the full report text, including the trailing newline.  When `probed` is false the Images,
+/// Keyboard, and Scheme rows — the ones that need the probe — drop to [`Status::Unknown`].
 pub fn report(caps: &Capabilities, probed: bool) -> String {
     let mut out = format!("edamame {VERSION}\n\nSystem\n");
     for (label, value) in system_facts() {
@@ -116,11 +116,27 @@ pub fn report(caps: &Capabilities, probed: bool) -> String {
         let label = format!("{}:", row.label);
         out.push_str(&format!("  {} {label:<10} {value}\n", status.marker()));
     }
+    // Not a `CapSummary` row: the TUI's notices are about what the user loses, and most users
+    // never set `appearance = "auto"`.
+    let (status, value) = match caps.color_scheme {
+        _ if !probed => (Status::Unknown, NOT_PROBED),
+        Some(ColorScheme::Dark) => (Status::Ok, "dark"),
+        Some(ColorScheme::Light) => (Status::Ok, "light"),
+        None => (
+            Status::Warn,
+            "not reported (appearance = \"auto\" uses dark)",
+        ),
+    };
+    out.push_str(&format!(
+        "  {} {:<10} {value}\n",
+        status.marker(),
+        "Scheme:"
+    ));
     out
 }
 
-/// `Images` and `Keyboard` are the probe-derived pair; every other row is env-derived and keeps
-/// its verdict whether or not the probe ran.
+/// `Images` and `Keyboard` are the summary's probe-derived pair; every other row is env-derived and
+/// keeps its verdict whether or not the probe ran.
 fn row_status(row: &CapRow, probed: bool) -> Status {
     match row.label {
         "Images" | "Keyboard" if !probed => Status::Unknown,
@@ -269,6 +285,7 @@ mod tests {
             mouse: true,
             unicode_full: true,
             keyboard_enhancement: true,
+            color_scheme: Some(ColorScheme::Light),
             ..Capabilities::minimal()
         }
     }
@@ -321,7 +338,7 @@ mod tests {
             true,
         );
         let rows = capability_section(&text);
-        assert_eq!(rows.matches("  ok   ").count(), 5, "{rows}");
+        assert_eq!(rows.matches("  ok   ").count(), 6, "{rows}");
         assert!(
             !rows.contains('?'),
             "nothing is unknown when probed: {rows}"
@@ -341,8 +358,8 @@ mod tests {
     fn unprobed_rows_are_unknown_not_failures() {
         let _lock = crate::test_env::env_lock();
         let text = report(&caps(ColorDepth::TrueColor, None), false);
-        assert_eq!(text.matches(NOT_PROBED).count(), 2, "{text}");
-        for label in ["Images:", "Keyboard:"] {
+        assert_eq!(text.matches(NOT_PROBED).count(), 3, "{text}");
+        for label in ["Images:", "Keyboard:", "Scheme:"] {
             let line = text
                 .lines()
                 .find(|l| l.contains(label))

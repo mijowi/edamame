@@ -175,6 +175,7 @@ src/
                     #   stamps, last version seen) persisted to state.toml in the DATA dir,
                     #   kept out of the user-facing config.toml; migrated out of a legacy
                     #   config.toml by Config::load (seed once + strip)
+    theme_choice.rs # ThemeChoice — the `theme` key: one name, or `light:…,dark:…`
     theme.rs        # Theme styles; BUILTIN_THEMES; list_theme_names, Palette::builtin
     theme_file/     # ThemeFile, StyleSpec, ColorField — user-authorable TOML format
     themes/         # one file per built-in theme (edamame.rs, dracula.rs, …)
@@ -290,6 +291,7 @@ src/
 
   terminal.rs / terminal/
     capabilities.rs # Capabilities, ColorDepth, ImageProtocol; env-only color detect
+    color_scheme.rs # is the terminal dark or light: the CSI ? 996 n query and its reply
     setup.rs        # setup / restore / re_enter / enable_mouse / set_pointer_shape
 
   ui.rs / ui/
@@ -389,7 +391,7 @@ Always follow this pattern for new top-level modules. Several mid-level modules 
 
 These decisions are easy to break if you don't know they exist. Each subsystem's invariants now live in one file per subject under [`docs/dev/`](docs/dev/); read the relevant one before touching that area.
 
-- [Built-in themes and indexed-color fallback](docs/dev/themes.md) — the compiled-in theme registry and the truecolor-less substitution/downgrade path
+- [Built-in themes, light / dark selection, and indexed-color fallback](docs/dev/themes.md) — the compiled-in theme registry, how `appearance` and a theme pair resolve, and the truecolor-less substitution/downgrade path
 - [Command-line entry points](docs/dev/cli.md) — the hand-rolled `cli::args` parser, `--doctor`, and the one-gate `--no-config` enforcement
 - [Hybrid editing model](docs/dev/editing-model.md) — virtual blank blocks, the raw-reveal beat, wrap/cursor invariants, and render memoization
 - [Frontmatter (YAML / TOML metadata blocks)](docs/dev/frontmatter.md) — verbatim metadata rendering and the identity column mapping four consumers depend on

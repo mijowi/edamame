@@ -11,9 +11,10 @@ use std::str::FromStr;
 use super::config::Config;
 use super::keymap::{parse_key, Action, KeyBindingOverrides};
 use super::sections::{
-    AUTOSAVE_IDLE_MS_DEFAULT, AUTOSAVE_IDLE_MS_MAX_EXCLUSIVE, AUTOSAVE_IDLE_MS_MIN_EXCLUSIVE,
+    AppearanceMode, AUTOSAVE_IDLE_MS_DEFAULT, AUTOSAVE_IDLE_MS_MAX_EXCLUSIVE,
+    AUTOSAVE_IDLE_MS_MIN_EXCLUSIVE,
 };
-use super::theme::Theme;
+use super::theme::{Theme, DEFAULT_LIGHT_THEME};
 use super::theme_file::ThemeFile;
 use super::warnings::{ConfigWarning, WarningKind};
 
@@ -128,6 +129,7 @@ pub(super) fn read_main_config(path: &Path, warnings: &mut Vec<ConfigWarning>) -
     let mut config: Config =
         read_and_warn(path, warnings, &ignored, Config::default, Config::default);
     validate_main_config(path, &mut config, warnings);
+    config.activate(None);
     config
 }
 
@@ -226,6 +228,15 @@ pub fn fallback_theme_name(truecolor: bool) -> &'static str {
     }
 }
 
+/// [`fallback_theme_name`] for one side of a dark / light pair.  The light one is an indexed theme,
+/// so it needs no `truecolor` distinction.
+pub(super) fn fallback_theme_name_for(mode: AppearanceMode, truecolor: bool) -> &'static str {
+    match mode {
+        AppearanceMode::Dark => fallback_theme_name(truecolor),
+        AppearanceMode::Light => DEFAULT_LIGHT_THEME,
+    }
+}
+
 /// The built-in [`fallback_theme_name`] names.
 pub fn fallback_theme(truecolor: bool) -> Theme {
     Theme::builtin(fallback_theme_name(truecolor)).expect("built-in fallback name is valid")
@@ -244,6 +255,18 @@ pub(super) fn read_theme_named(
     truecolor: bool,
     warnings: &mut Vec<ConfigWarning>,
 ) -> (ThemeFile, Option<String>) {
+    read_theme_or(config_dir, name, fallback_theme_name(truecolor), warnings)
+}
+
+/// [`read_theme_named`] with the substitute named by the caller; `fallback` must be a built-in.
+pub(super) fn read_theme_or(
+    config_dir: &Path,
+    name: &str,
+    fallback: &'static str,
+    warnings: &mut Vec<ConfigWarning>,
+) -> (ThemeFile, Option<String>) {
+    let fallback_file =
+        || ThemeFile::from(&Theme::builtin(fallback).expect("the fallback is a built-in"));
     // Built-ins win on name collision: `themes/default.toml` is ignored if `default` is one.
     if let Some(theme) = Theme::builtin(name) {
         return ((&theme).into(), None);
@@ -255,20 +278,18 @@ pub(super) fn read_theme_named(
     // so there is no rename to persist — and no `MissingTheme` warning, since the file is
     // excluded rather than missing.
     if !super::persistence::config_reads_allowed() {
-        let fallback = fallback_theme_name(truecolor);
         tracing::debug!(
             theme = name,
             fallback,
             "--no-config: not reading a user theme file; using the built-in fallback"
         );
-        return ((&fallback_theme(truecolor)).into(), None);
+        return (fallback_file(), None);
     }
 
     let path = config_dir.join("themes").join(format!("{name}.toml"));
     // Detect "missing" up front so it gets a capability-aware built-in and a
     // `MissingTheme` warning, and a rename to persist, unlike a file that fails to parse.
     if !path.exists() {
-        let fallback = fallback_theme_name(truecolor);
         tracing::warn!(
             theme = name,
             path = %path.display(),
@@ -282,15 +303,12 @@ pub(super) fn read_theme_named(
                 fallback: fallback.to_string(),
             },
         });
-        return (
-            (&fallback_theme(truecolor)).into(),
-            Some(fallback.to_string()),
-        );
+        return (fallback_file(), Some(fallback.to_string()));
     }
 
     // Bypasses `read_and_warn`: its `on_missing` branch is unreachable after the
     // existence check above.
-    let theme_fallback = || ((&fallback_theme(truecolor)).into(), None);
+    let theme_fallback = || (fallback_file(), None);
     let raw = match std::fs::read_to_string(&path) {
         Ok(raw) => raw,
         Err(e) => {

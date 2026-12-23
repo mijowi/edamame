@@ -409,11 +409,12 @@ impl App {
         // theme is authored in RGB, and quantizing routinely collapses fg and bg into the same
         // cube entry — including inside the modals that would explain the problem.  Nothing is
         // persisted; see `theme_fallback`.
-        let mut theme_file = theme_file;
-        let theme_downgrade = theme_fallback::apply(&mut config, &capabilities).map(|d| {
-            theme_file = d.theme_file;
-            (d.configured, d.substituted)
-        });
+        //
+        // The same call resolves `appearance = "auto"` against the scheme the terminal reported,
+        // which `Config::load` ran too early to know.
+        let (theme_file, theme_downgrade) =
+            theme_fallback::activate_loaded(&mut config, theme_file, &capabilities);
+        let theme_downgrade = theme_downgrade.map(|d| (d.configured, d.substituted));
 
         let monochrome = capabilities.color_depth == ColorDepth::NoColor;
         let theme: &'static Theme = Box::leak(Box::new(Theme::from_file(&theme_file, monochrome)));

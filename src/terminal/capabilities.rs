@@ -10,6 +10,8 @@ use std::env;
 
 use ratatui_image::picker::{Picker, ProtocolType};
 
+use super::color_scheme::{self, ColorScheme};
+
 /// Color bit-depth supported by the terminal.  Ordered poorest to richest, so
 /// `depth >= ColorDepth::Ansi256` works.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -88,6 +90,10 @@ pub struct Capabilities {
     /// Native Windows under Windows Terminal, whose key events lose no chords even without
     /// `keyboard_enhancement` (see `cap_summary::keyboard_row`).
     pub windows_terminal_keys: bool,
+    /// The color scheme the terminal reported, what `appearance = "auto"` follows; `None` when it
+    /// doesn't report one.  The one capability that changes mid-session (`App::set_color_scheme`),
+    /// so it is not part of [`Self::fingerprint`].
+    pub color_scheme: Option<ColorScheme>,
 }
 
 impl Capabilities {
@@ -100,6 +106,10 @@ impl Capabilities {
         let color_depth = detect_color_depth(&term);
         let mouse = detect_mouse(&term);
         let unicode_full = detect_unicode_full();
+        // Asked whatever `appearance` says: choosing Auto in the theme picker needs the answer, and
+        // by then the event reader owns stdin.  Before the image probe, whose timed-out read can
+        // outlive it and would take this reply.
+        let color_scheme = color_scheme::query();
         let (image_protocol, image_picker) = detect_image_protocol(sharp_scrolling);
         let halfblocks_picker = image_picker
             .as_ref()
@@ -114,6 +124,7 @@ impl Capabilities {
             unicode_full,
             keyboard_enhancement: kbd_enhancement,
             windows_terminal_keys: detect_windows_terminal_keys(),
+            color_scheme,
         }
     }
 
@@ -126,13 +137,12 @@ impl Capabilities {
         detect_color_depth(&term)
     }
 
-    /// Everything knowable from the environment alone, leaving the two probe-derived
-    /// facts at their [`Self::minimal`] values.
+    /// Everything knowable from the environment alone, leaving the probe-derived facts at
+    /// their [`Self::minimal`] values.
     ///
-    /// For `--doctor` when stdout or stdin is not a terminal: the image and keyboard
-    /// probes would write escape sequences into the user's redirected file and then report
-    /// "no support" for a terminal that has it.  [`crate::cli::doctor`] prints the two as
-    /// *unknown*.
+    /// For `--doctor` when stdout or stdin is not a terminal: the probes would write escape
+    /// sequences into the user's redirected file and then report "no support" for a terminal
+    /// that has it.  [`crate::cli::doctor`] prints them as *unknown*.
     pub fn env_only() -> Self {
         let term = env::var("TERM").unwrap_or_default();
         Self {
@@ -162,6 +172,7 @@ impl Capabilities {
             unicode_full: false,
             keyboard_enhancement: false,
             windows_terminal_keys: false,
+            color_scheme: None,
         }
     }
 
@@ -929,6 +940,7 @@ mod tests {
             unicode_full: true,
             keyboard_enhancement: true,
             windows_terminal_keys: false,
+            color_scheme: None,
         };
         assert_eq!(caps.fingerprint(), caps.fingerprint());
     }
@@ -948,6 +960,7 @@ mod tests {
             unicode_full: true,
             keyboard_enhancement: true,
             windows_terminal_keys: false,
+            color_scheme: None,
         };
         let mouseless = Capabilities {
             mouse: false,
