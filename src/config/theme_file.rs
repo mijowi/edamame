@@ -42,6 +42,10 @@ pub struct ThemeFile {
     /// rendering effect.
     pub light: bool,
 
+    /// This is a built-in standing in for a theme that couldn't be read.  Never on disk.
+    #[serde(skip)]
+    pub is_fallback: bool,
+
     /// Brand-color palette; edit this to retheme end-to-end.
     pub palette: PaletteFile,
 
@@ -280,6 +284,7 @@ impl From<&Theme> for ThemeFile {
                 let Theme { palette, task_strikethrough, $($field),* } = t;
                 Self {
                     light: palette.light,
+                    is_fallback: false,
                     palette: palette.into(),
                     task_strikethrough: *task_strikethrough,
                     $( $field: $field.into(), )*

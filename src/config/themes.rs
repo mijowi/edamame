@@ -14,6 +14,7 @@ pub mod catppuccin;
 pub mod catppuccin_latte;
 pub mod dracula;
 pub mod edamame;
+pub mod edamame_light;
 pub mod everforest;
 pub mod github_dark;
 pub mod github_light;

@@ -121,6 +121,8 @@ pub struct App {
     /// capability detection.
     keybindings: KeyBindingOverrides,
     theme: &'static Theme,
+    /// `theme` is a built-in standing in for one that couldn't be read, so it follows the mode.
+    theme_is_fallback: bool,
     capabilities: Capabilities,
     file_path: Option<PathBuf>,
     /// Status-bar name for the difftool presentation (`--diff`), which opens no file: `file_path`
@@ -627,6 +629,7 @@ impl App {
             state,
             keybindings,
             theme,
+            theme_is_fallback: theme_file.is_fallback,
             capabilities,
             file_path,
             diff_label: None,

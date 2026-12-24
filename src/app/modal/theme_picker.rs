@@ -16,6 +16,7 @@ use crate::config::theme::{
     list_theme_names_for_mode, resolve_theme_for_mode_switch, theme_appearance,
 };
 use crate::config::{AppearanceMode, AppearanceSetting, Config, ThemeChoice};
+use crate::terminal::{Capabilities, ColorDepth};
 use crate::ui::controls::cycle_index;
 use crate::ui::searchable_list::{ListEvent, SearchableList};
 use crate::ui::theme_picker::{
@@ -46,6 +47,8 @@ pub struct ThemePickerModal {
     light: Option<String>,
     original: Original,
     scheme_reported: bool,
+    /// Whether a side's default may be a 24-bit theme.
+    truecolor: bool,
     esc_button_rect: Option<Rect>,
     appearance_rect: Option<Rect>,
     side_rects: Vec<(Rect, AppearanceMode)>,
@@ -62,7 +65,7 @@ fn themes_for(mode: AppearanceMode, chosen: &str) -> Vec<String> {
 }
 
 impl ThemePickerModal {
-    pub fn new(config: &Config, scheme_reported: bool) -> Self {
+    pub fn new(config: &Config, caps: &Capabilities) -> Self {
         let current = config.theme.clone();
         let (side, setting, mut dark, mut light) = match &config.theme_choice {
             ThemeChoice::Pair { dark, light } => (
@@ -100,7 +103,8 @@ impl ThemePickerModal {
                 active_mode: config.active_mode,
                 theme_downgraded_from: config.theme_downgraded_from.clone(),
             },
-            scheme_reported,
+            scheme_reported: caps.color_scheme.is_some(),
+            truecolor: caps.color_depth == ColorDepth::TrueColor,
             esc_button_rect: None,
             appearance_rect: None,
             side_rects: Vec::new(),
@@ -131,7 +135,9 @@ impl ThemePickerModal {
         }
         self.remembered_for(mode)
             .map(str::to_owned)
-            .unwrap_or_else(|| resolve_theme_for_mode_switch(self.current_theme(), mode))
+            .unwrap_or_else(|| {
+                resolve_theme_for_mode_switch(self.current_theme(), mode, self.truecolor)
+            })
     }
 
     /// List `target`'s themes, remembering the outgoing side's.  Returns the theme to preview.
@@ -357,7 +363,7 @@ impl Modal for ThemePickerModal {
 mod tests {
     use super::*;
     use crate::app::test_utils::make_app;
-    use crate::terminal::{ColorDepth, ColorScheme};
+    use crate::terminal::ColorScheme;
     use crossterm::event::KeyModifiers;
     use ratatui::{backend::TestBackend, Terminal};
 
@@ -416,9 +422,23 @@ mod tests {
         );
         search(&mut app, "Dracula");
         press(&mut app, &[KeyCode::Right]);
-        assert_eq!(app.config.theme, "256 Light");
+        assert_eq!(app.config.theme, "Edamame Light");
         press(&mut app, &[KeyCode::Left]);
         assert_eq!(app.config.theme, "Dracula");
+    }
+
+    /// A 24-bit default would be unreadable there.
+    #[test]
+    fn switching_modes_without_truecolor_defaults_to_an_indexed_theme() {
+        let _iso = crate::test_env::config_isolation();
+        let mut app = app_with(
+            single("Monochrome Dark"),
+            AppearanceSetting::Dark,
+            None,
+            ColorDepth::Ansi256,
+        );
+        press(&mut app, &[KeyCode::Right]);
+        assert_eq!(app.config.theme, "256 Light");
     }
 
     #[test]
@@ -484,12 +504,12 @@ mod tests {
             ColorDepth::TrueColor,
         );
         press(&mut app, &[KeyCode::Left, KeyCode::Tab]);
-        assert_eq!(app.config.theme, "256 Light");
+        assert_eq!(app.config.theme, "Edamame Light");
         press(
             &mut app,
             &[KeyCode::Char('#'), KeyCode::Tab, KeyCode::Enter],
         );
-        assert_eq!(app.config.theme_choice, pair("Nord", "256 Light"));
+        assert_eq!(app.config.theme_choice, pair("Nord", "Edamame Light"));
     }
 
     /// The last preview stays on screen, so it is also what the side keeps, typed or pasted.
@@ -615,7 +635,7 @@ mod tests {
         press(&mut app, &[KeyCode::Tab]);
         assert_eq!(app.config.theme, "no-such-theme");
         assert_eq!(app.config.active_mode, AppearanceMode::Dark);
-        let want = crate::config::Theme::builtin("256 Light").unwrap();
+        let want = crate::config::Theme::builtin("Edamame Light").unwrap();
         assert_eq!(app.theme.palette.bg, want.palette.bg);
     }
 
@@ -648,7 +668,11 @@ mod tests {
         };
         config.activate(None);
         for reported in [true, false] {
-            let mut modal = ThemePickerModal::new(&config, reported);
+            let caps = Capabilities {
+                color_scheme: reported.then_some(ColorScheme::Dark),
+                ..Capabilities::minimal()
+            };
+            let mut modal = ThemePickerModal::new(&config, &caps);
             let rows = rendered(&mut modal, &config);
             let has = |needle: &str| rows.iter().any(|r| r.contains(needle));
             assert!(has("Appearance ‹ Auto  ›"), "{rows:#?}");
@@ -667,7 +691,7 @@ mod tests {
     fn a_pinned_mode_shows_no_sides() {
         let _lock = crate::test_env::env_lock();
         let config = Config::default();
-        let mut modal = ThemePickerModal::new(&config, false);
+        let mut modal = ThemePickerModal::new(&config, &Capabilities::minimal());
         let rows = rendered(&mut modal, &config);
         assert!(rows.iter().any(|r| r.contains("‹ Dark  ›")), "{rows:#?}");
         assert!(modal.side_rects.is_empty());

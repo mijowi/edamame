@@ -275,26 +275,31 @@ mod color_scheme_tests {
         color_scheme: Option<ColorScheme>,
         color_depth: ColorDepth,
     ) -> App {
-        app_with_light("GitHub Light", appearance, color_scheme, color_depth)
+        app_with_choice(pair("GitHub Light"), appearance, color_scheme, color_depth)
     }
 
-    fn app_with_light(
-        light: &str,
+    fn pair(light: &str) -> ThemeChoice {
+        ThemeChoice::Pair {
+            dark: "Nord".to_owned(),
+            light: light.to_owned(),
+        }
+    }
+
+    fn app_with_choice(
+        theme_choice: ThemeChoice,
         appearance: AppearanceSetting,
         color_scheme: Option<ColorScheme>,
         color_depth: ColorDepth,
     ) -> App {
         let mut config = Config {
-            theme_choice: ThemeChoice::Pair {
-                dark: "Nord".to_owned(),
-                light: light.to_owned(),
-            },
+            theme_choice,
             appearance,
             ..Config::default()
         };
         // As `Config::load` leaves it: resolved without knowing the terminal's scheme.
         config.activate(None);
-        let theme_file = (&Theme::builtin(&config.theme).unwrap()).into();
+        let truecolor = color_depth == ColorDepth::TrueColor;
+        let (theme_file, _) = Config::load_theme(&config.theme, config.active_mode, truecolor);
         let caps = Capabilities {
             color_depth,
             color_scheme,
@@ -343,10 +348,11 @@ mod color_scheme_tests {
         assert_shows(&app, "Nord");
     }
 
-    /// A light theme that doesn't parse must not leave a light terminal with a dark theme,
-    /// whether the scheme is known at startup or reported later.
+    /// A theme that doesn't parse must not leave a light terminal with a dark one, whether it is
+    /// half of a pair or the only theme, and whether the scheme is known at startup or reported
+    /// later.
     #[test]
-    fn a_malformed_light_theme_falls_back_to_a_light_one() {
+    fn a_malformed_theme_falls_back_to_a_light_one_on_a_light_terminal() {
         let _lock = crate::test_env::env_lock();
         let dir = tempfile::tempdir().unwrap();
         let _xdg = crate::test_env::EnvGuard::set("XDG_CONFIG_HOME", dir.path());
@@ -355,24 +361,54 @@ mod color_scheme_tests {
         std::fs::create_dir_all(&themes).unwrap();
         std::fs::write(themes.join("broken.toml"), "[h1]\nbold = \"oops\"\n").unwrap();
 
-        let app_in = |scheme| {
-            app_with_light(
-                "broken",
-                AppearanceSetting::Auto,
-                Some(scheme),
-                ColorDepth::TrueColor,
-            )
-        };
-        let at_startup = app_in(ColorScheme::Light);
-        let mut later = app_in(ColorScheme::Dark);
-        assert_shows(&later, "Nord");
-        later.set_color_scheme(ColorScheme::Light);
+        let bg = |name| Theme::builtin(name).unwrap().palette.bg;
+        for (choice, dark) in [
+            (pair("broken"), "Nord"),
+            (ThemeChoice::Single("broken".to_owned()), "Edamame"),
+        ] {
+            let app_in = |scheme| {
+                app_with_choice(
+                    choice.clone(),
+                    AppearanceSetting::Auto,
+                    Some(scheme),
+                    ColorDepth::TrueColor,
+                )
+            };
+            let at_startup = app_in(ColorScheme::Light);
+            let mut later = app_in(ColorScheme::Dark);
+            assert_eq!(later.theme.palette.bg, bg(dark));
+            later.set_color_scheme(ColorScheme::Light);
 
-        let want = Theme::builtin("256 Light").unwrap();
-        for app in [&at_startup, &later] {
-            assert_eq!(app.config.theme, "broken", "the choice itself is kept");
-            assert_eq!(app.theme.palette.bg, want.palette.bg);
+            for app in [&at_startup, &later] {
+                assert_eq!(app.config.theme, "broken", "the choice itself is kept");
+                assert_eq!(app.config.theme_choice, choice);
+                assert_eq!(app.theme.palette.bg, bg("Edamame Light"));
+            }
         }
+    }
+
+    /// Otherwise it would be swapped for a fallback without a word.
+    #[test]
+    fn a_theme_that_breaks_after_loading_stays_on_screen() {
+        let _lock = crate::test_env::env_lock();
+        let dir = tempfile::tempdir().unwrap();
+        let _xdg = crate::test_env::EnvGuard::set("XDG_CONFIG_HOME", dir.path());
+        let themes = Config::config_dir().unwrap().join("themes");
+        std::fs::create_dir_all(&themes).unwrap();
+        let path = themes.join("mine.toml");
+        std::fs::write(&path, "[palette]\nbg = \"#123456\"\n").unwrap();
+
+        let mut app = app_with_choice(
+            ThemeChoice::Single("mine".to_owned()),
+            AppearanceSetting::Auto,
+            Some(ColorScheme::Dark),
+            ColorDepth::TrueColor,
+        );
+        let bg = app.theme.palette.bg;
+        assert_eq!(bg, ratatui::style::Color::Rgb(0x12, 0x34, 0x56));
+        std::fs::write(&path, "[h1]\nbold = \"oops\"\n").unwrap();
+        app.set_color_scheme(ColorScheme::Light);
+        assert_eq!(app.theme.palette.bg, bg);
     }
 
     #[test]

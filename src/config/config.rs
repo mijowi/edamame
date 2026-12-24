@@ -7,22 +7,17 @@ use serde::{Deserialize, Serialize};
 use super::init::{ensure_default_files_in, REFERENCE_CONFIG_TOML};
 use super::keymap::KeyBindingOverrides;
 use super::persistence::config_writes_allowed;
-use super::readers::{
-    fallback_theme, fallback_theme_name, fallback_theme_name_for, read_keybindings,
-    read_main_config, read_theme_named, read_theme_or,
-};
+use super::readers::{fallback_theme_file, read_keybindings, read_main_config, read_theme_named};
 pub use super::sections::{
     AppearanceMode, AppearanceSetting, CustomExportEntry, DevConfig, EditorConfig, ExportConfig,
     FiguresConfig, FiguresEnabled, ImagesConfig, ImagesEnabled, ModalConfig, RemoteImagePolicy,
     TableConfig,
 };
 use super::state::State;
-use super::theme::Theme;
+use super::theme::{fallback_theme_name_for, Theme, DEFAULT_DARK_THEME};
 use super::theme_choice::ThemeChoice;
 use super::theme_file::ThemeFile;
 pub use super::warnings::{ConfigWarning, WarningKind};
-
-const DEFAULT_THEME: &str = "Edamame";
 
 /// Top-level `config.toml` — editor/rendering settings and the active theme's name.
 /// Keybinding overrides live in `keybindings.toml`, theme style tables in
@@ -73,8 +68,8 @@ pub struct Config {
 impl Default for Config {
     fn default() -> Self {
         Self {
-            theme_choice: ThemeChoice::Single(DEFAULT_THEME.into()),
-            theme: DEFAULT_THEME.into(),
+            theme_choice: ThemeChoice::Single(DEFAULT_DARK_THEME.into()),
+            theme: DEFAULT_DARK_THEME.into(),
             active_mode: AppearanceMode::default(),
             theme_downgraded_from: None,
             appearance: AppearanceSetting::default(),
@@ -107,13 +102,14 @@ pub struct LoadedConfig {
 impl LoadedConfig {
     /// The "no config loaded" set, for `--no-config` and for [`Config::load`] itself
     /// failing.  The theme is the built-in a missing theme file falls back to — chosen by
-    /// [`fallback_theme_name`] from `truecolor` — and `config.theme` names it, so the
+    /// [`fallback_theme_name_for`] from `truecolor` — and `config.theme` names it, so the
     /// settings overlay and theme picker report the theme actually on screen.
     pub fn builtin_defaults(truecolor: bool) -> Self {
+        let mode = AppearanceMode::default();
         Self {
-            config: Config::with_theme(fallback_theme_name(truecolor)),
+            config: Config::with_theme(fallback_theme_name_for(mode, truecolor)),
             keybindings: KeyBindingOverrides::default(),
-            theme: (&fallback_theme(truecolor)).into(),
+            theme: fallback_theme_file(mode, truecolor),
             state: State::default(),
             warnings: Vec::new(),
         }
@@ -136,12 +132,12 @@ impl Config {
     /// Fail-soft: parse errors and unknown keys become `LoadedConfig::warnings` rather
     /// than errors, so a typo in one file never bricks the editor.
     ///
-    /// `truecolor` matters only to the missing-theme fallback, choosing `Edamame` or
-    /// `256 Dark` — see [`read_theme_named`] for the case table.  `persist_fallback`
-    /// controls only the on-disk side-effect of that fallback: `true` at startup (silence
-    /// a perpetual warning from a stale theme name), `false` on the external-editor
+    /// `truecolor` matters only to the theme fallback, choosing an RGB or an indexed
+    /// built-in — see [`read_theme_named`] for the case table.  `persist_fallback`
+    /// decides whether a missing theme is replaced in the config and on disk: `true` at startup
+    /// (silence a perpetual warning from a stale theme name), `false` on the external-editor
     /// reload, where the user may have just typed a name for a theme they have yet to
-    /// install.
+    /// install.  The fallback is then only shown, so a later save keeps their choice.
     ///
     /// The terminal hasn't been asked for its color scheme yet, so `Auto` resolves as if it had
     /// reported nothing; `App` activates again once it knows.  Both sides of a pair are checked
@@ -158,15 +154,24 @@ impl Config {
             None => KeyBindingOverrides::default(),
         };
         let (theme, replaced) = match &dir {
-            Some(d) => read_chosen_theme(d, &mut config, truecolor, &mut warnings),
+            Some(d) => {
+                read_chosen_theme(d, &mut config, truecolor, persist_fallback, &mut warnings)
+            }
             None => (ThemeFile::default(), false),
         };
-        if replaced && persist_fallback {
-            if let Err(e) = config.save() {
-                tracing::warn!(
+        if replaced {
+            match config.save() {
+                Ok(()) => {
+                    for warning in &mut warnings {
+                        if let WarningKind::MissingTheme { persisted, .. } = &mut warning.kind {
+                            *persisted = config_writes_allowed();
+                        }
+                    }
+                }
+                Err(e) => tracing::warn!(
                     error = %e,
                     "failed to persist theme fallback to config.toml",
-                );
+                ),
             }
         }
         // Migrate the on-disk `config.toml` so it matches the current spelling.  Gated on the same
@@ -290,50 +295,43 @@ impl Config {
         truecolor: bool,
     ) -> (ThemeFile, Vec<ConfigWarning>) {
         let mut warnings = Vec::new();
-        let fallback = fallback_theme_name_for(mode, truecolor);
         let theme_file = match Self::config_dir() {
             // The fallback signal is dropped: it only matters at startup, where
             // `Config::load` rewrites `config.toml`.  Here the substitution is transient,
             // so retrying recovers the original choice once the file reappears.
-            Some(dir) => read_theme_or(&dir, name, fallback, &mut warnings).0,
-            None => (&Theme::builtin(name)
-                .or_else(|| Theme::builtin(fallback))
-                .expect("the fallback is a built-in"))
-                .into(),
+            Some(dir) => read_theme_named(&dir, name, mode, truecolor, &mut warnings).0,
+            None => match Theme::builtin(name) {
+                Some(theme) => (&theme).into(),
+                None => fallback_theme_file(mode, truecolor),
+            },
         };
         (theme_file, warnings)
     }
 }
 
-/// Read the theme `config` starts with, after checking every theme it names.  A missing one is
-/// replaced in `config.theme_choice` by a built-in of the same appearance; the flag says whether
-/// that happened.
+/// Read the theme `config` starts with, after checking every theme it names.  With
+/// `replace_missing`, a missing one is replaced in `config.theme_choice` by a built-in of the same
+/// appearance, or under Auto by a pair if it was the only one; the flag says whether that happened.
+/// Without it the choice is kept and only the returned file is a fallback.
 fn read_chosen_theme(
     dir: &Path,
     config: &mut Config,
     truecolor: bool,
+    replace_missing: bool,
     warnings: &mut Vec<ConfigWarning>,
 ) -> (ThemeFile, bool) {
     let mut replaced = false;
-    let theme = match &mut config.theme_choice {
-        ThemeChoice::Single(name) => {
-            let (file, fallback) = read_theme_named(dir, name, truecolor, warnings);
-            if let Some(fallback) = fallback {
-                *name = fallback;
-                replaced = true;
-            }
-            file
+    let mut read = |mode, name: &mut String| {
+        let (file, fallback) = read_theme_named(dir, name, mode, truecolor, warnings);
+        if let Some(fallback) = fallback.filter(|_| replace_missing) {
+            *name = fallback;
+            replaced = true;
         }
+        file
+    };
+    let theme = match &mut config.theme_choice {
+        ThemeChoice::Single(name) => read(config.active_mode, name),
         ThemeChoice::Pair { dark, light } => {
-            let mut read = |mode, name: &mut String| {
-                let substitute = fallback_theme_name_for(mode, truecolor);
-                let (file, fallback) = read_theme_or(dir, name, substitute, warnings);
-                if let Some(fallback) = fallback {
-                    *name = fallback;
-                    replaced = true;
-                }
-                file
-            };
             let dark = read(AppearanceMode::Dark, dark);
             let light = read(AppearanceMode::Light, light);
             match config.active_mode {
@@ -342,6 +340,23 @@ fn read_chosen_theme(
             }
         }
     };
+    // One built-in can't suit Auto, whose mode isn't known yet and may change.
+    if replaced
+        && config.appearance == AppearanceSetting::Auto
+        && matches!(config.theme_choice, ThemeChoice::Single(_))
+    {
+        let fallback_for = |mode| fallback_theme_name_for(mode, truecolor).to_owned();
+        config.theme_choice = ThemeChoice::Pair {
+            dark: fallback_for(AppearanceMode::Dark),
+            light: fallback_for(AppearanceMode::Light),
+        };
+        // The warning quotes what `config.toml` now says.
+        if let Some(WarningKind::MissingTheme { fallback, .. }) =
+            warnings.last_mut().map(|w| &mut w.kind)
+        {
+            *fallback = config.theme_choice.to_string();
+        }
+    }
     config.activate(None);
     (theme, replaced)
 }
@@ -812,14 +827,20 @@ mod tests {
         // built-in, so the loader takes the missing-file path and substitutes `Edamame`.
         let dir = tempfile::tempdir().unwrap();
         let mut warnings = Vec::new();
-        let (theme, fallback) = read_theme_named(dir.path(), "default", true, &mut warnings);
+        let (theme, fallback) = read_theme_named(
+            dir.path(),
+            "default",
+            AppearanceMode::Dark,
+            true,
+            &mut warnings,
+        );
         assert_eq!(fallback.as_deref(), Some("Edamame"));
         let theme_out: Theme = (&theme).into();
         assert_eq!(theme_out.h1, Theme::builtin("Edamame").unwrap().h1);
         assert_eq!(warnings.len(), 1);
         assert!(matches!(
             &warnings[0].kind,
-            WarningKind::MissingTheme { requested, fallback }
+            WarningKind::MissingTheme { requested, fallback, .. }
                 if requested == "default" && fallback == "Edamame"
         ));
     }
@@ -830,7 +851,13 @@ mod tests {
         // The truecolor fallback's RGB values would degrade on a 256-color emulator.
         let dir = tempfile::tempdir().unwrap();
         let mut warnings = Vec::new();
-        let (theme, fallback) = read_theme_named(dir.path(), "nonexistent", false, &mut warnings);
+        let (theme, fallback) = read_theme_named(
+            dir.path(),
+            "nonexistent",
+            AppearanceMode::Dark,
+            false,
+            &mut warnings,
+        );
         assert_eq!(fallback.as_deref(), Some("256 Dark"));
         let theme_out: Theme = (&theme).into();
         assert_eq!(theme_out.h1, Theme::builtin("256 Dark").unwrap().h1);
@@ -845,7 +872,13 @@ mod tests {
         std::fs::create_dir_all(dir.path().join("themes")).unwrap();
         std::fs::write(dir.path().join("themes").join("custom.toml"), "").unwrap();
         let mut warnings = Vec::new();
-        let (theme, fallback) = read_theme_named(dir.path(), "custom", true, &mut warnings);
+        let (theme, fallback) = read_theme_named(
+            dir.path(),
+            "custom",
+            AppearanceMode::Dark,
+            true,
+            &mut warnings,
+        );
         assert_eq!(theme.h1, super::super::theme_file::StyleSpec::default());
         assert!(fallback.is_none());
         assert!(warnings.is_empty());
@@ -864,7 +897,13 @@ mod tests {
         )
         .unwrap();
         let mut warnings = Vec::new();
-        let (theme, fallback) = read_theme_named(dir.path(), "256 Dark", true, &mut warnings);
+        let (theme, fallback) = read_theme_named(
+            dir.path(),
+            "256 Dark",
+            AppearanceMode::Dark,
+            true,
+            &mut warnings,
+        );
         let theme_out: Theme = (&theme).into();
         assert_eq!(theme_out.h1, Theme::builtin("256 Dark").unwrap().h1);
         assert!(fallback.is_none());
@@ -877,7 +916,13 @@ mod tests {
         use super::super::themes::light_256;
         let dir = tempfile::tempdir().unwrap();
         let mut warnings = Vec::new();
-        let (theme, _) = read_theme_named(dir.path(), "256 Light", true, &mut warnings);
+        let (theme, _) = read_theme_named(
+            dir.path(),
+            "256 Light",
+            AppearanceMode::Dark,
+            true,
+            &mut warnings,
+        );
         let theme_out: Theme = (&theme).into();
         let expected = Theme::from_palette(&light_256::palette());
         assert_eq!(theme_out.h1, expected.h1);
@@ -934,7 +979,13 @@ mod tests {
         let theme_path = dir.path().join("themes").join("custom.toml");
         std::fs::write(&theme_path, "[h1]\nfg = \"red\"\nbold = true\n").unwrap();
         let mut warnings = Vec::new();
-        let (theme, _) = read_theme_named(dir.path(), "custom", true, &mut warnings);
+        let (theme, _) = read_theme_named(
+            dir.path(),
+            "custom",
+            AppearanceMode::Dark,
+            true,
+            &mut warnings,
+        );
         assert!(theme.h1.bold);
         assert!(warnings.is_empty());
     }
@@ -1121,7 +1172,13 @@ mod tests {
         let theme_path = dir.path().join("themes").join("custom.toml");
         std::fs::write(&theme_path, "[h1]\nfg = \"red\"\n\n[h7]\nfg = \"blue\"\n").unwrap();
         let mut warnings = Vec::new();
-        let (theme, _) = read_theme_named(dir.path(), "custom", true, &mut warnings);
+        let (theme, _) = read_theme_named(
+            dir.path(),
+            "custom",
+            AppearanceMode::Dark,
+            true,
+            &mut warnings,
+        );
         assert_eq!(
             theme.h1.fg,
             Some(super::super::theme_file::ColorField::Named(
@@ -1143,13 +1200,24 @@ mod tests {
         std::fs::create_dir_all(dir.path().join("themes")).unwrap();
         let theme_path = dir.path().join("themes").join("custom.toml");
         std::fs::write(&theme_path, "[h1]\nfg = 42\nbold = \"oops\"\n").unwrap();
-        let mut warnings = Vec::new();
-        let (theme, fallback) = read_theme_named(dir.path(), "custom", true, &mut warnings);
-        let theme_out: Theme = (&theme).into();
-        assert_eq!(theme_out.h1, fallback_theme(true).h1);
-        assert!(fallback.is_none());
-        assert_eq!(warnings.len(), 1);
-        assert!(matches!(warnings[0].kind, WarningKind::ParseError(_)));
+        for (mode, truecolor, want) in [
+            (AppearanceMode::Dark, true, "Edamame"),
+            (AppearanceMode::Dark, false, "256 Dark"),
+            (AppearanceMode::Light, true, "Edamame Light"),
+            (AppearanceMode::Light, false, "256 Light"),
+        ] {
+            let mut warnings = Vec::new();
+            let (theme, fallback) =
+                read_theme_named(dir.path(), "custom", mode, truecolor, &mut warnings);
+            assert!(theme.is_fallback);
+            let theme_out: Theme = (&theme).into();
+            let want = Theme::builtin(want).unwrap();
+            assert_eq!(theme_out.palette.bg, want.palette.bg);
+            assert_eq!(theme_out.h1, want.h1);
+            assert!(fallback.is_none());
+            assert_eq!(warnings.len(), 1);
+            assert!(matches!(warnings[0].kind, WarningKind::ParseError(_)));
+        }
     }
 
     // ── ensure_default_files ───────────────────────────────────────────────
@@ -1282,7 +1350,7 @@ extension = "pdf"
         let mut warnings = Vec::new();
         let mut config = read_main_config(&path, &mut warnings);
         let (theme, replaced) =
-            read_chosen_theme(dir.path(), &mut config, truecolor, &mut warnings);
+            read_chosen_theme(dir.path(), &mut config, truecolor, true, &mut warnings);
         (config, theme, replaced, warnings)
     }
 
@@ -1337,7 +1405,8 @@ extension = "pdf"
     fn a_missing_side_of_a_pair_is_replaced_alone() {
         let _lock = crate::test_env::env_lock();
         for (toml, truecolor, want) in [
-            ("light:gone,dark:Nord", true, pair("Nord", "256 Light")),
+            ("light:gone,dark:Nord", true, pair("Nord", "Edamame Light")),
+            ("light:gone,dark:Nord", false, pair("Nord", "256 Light")),
             (
                 "light:GitHub Light,dark:gone",
                 true,
@@ -1354,6 +1423,81 @@ extension = "pdf"
             assert_eq!(config.theme_choice, want);
             assert!(replaced);
             assert_eq!(warnings.len(), 1, "{warnings:?}");
+        }
+    }
+
+    /// A lone missing theme falls back by appearance.  Auto gets both built-ins, since the
+    /// terminal hasn't reported its scheme yet, and the warning names what is saved.
+    #[test]
+    fn a_missing_single_theme_falls_back_by_appearance() {
+        let _lock = crate::test_env::env_lock();
+        let single = |name: &str| ThemeChoice::Single(name.to_owned());
+        for (appearance, truecolor, want, shown) in [
+            ("dark", true, single("Edamame"), "Edamame"),
+            ("dark", false, single("256 Dark"), "256 Dark"),
+            ("light", true, single("Edamame Light"), "Edamame Light"),
+            ("light", false, single("256 Light"), "256 Light"),
+            ("auto", true, pair("Edamame", "Edamame Light"), "Edamame"),
+            ("auto", false, pair("256 Dark", "256 Light"), "256 Dark"),
+        ] {
+            let (config, theme, replaced, warnings) = load_chosen(
+                &format!("theme = \"gone\"\nappearance = \"{appearance}\"\n"),
+                truecolor,
+            );
+            assert_eq!(config.theme_choice, want, "{appearance} {truecolor}");
+            assert_eq!(config.theme, shown);
+            let theme: Theme = (&theme).into();
+            assert_eq!(theme.h1, Theme::builtin(shown).unwrap().h1);
+            assert!(replaced);
+            assert_eq!(warnings.len(), 1, "{warnings:?}");
+            assert!(matches!(
+                &warnings[0].kind,
+                WarningKind::MissingTheme { fallback, .. } if *fallback == want.to_string()
+            ));
+        }
+    }
+
+    /// Startup rewrites a missing theme.  A reload only shows a fallback, so saving another setting
+    /// afterward keeps the name the user typed.
+    #[test]
+    fn a_missing_theme_is_rewritten_at_startup_but_kept_on_reload() {
+        let _lock = crate::test_env::env_lock();
+        for (theme, persist, want) in [
+            ("gone", true, "Edamame"),
+            ("gone", false, "gone"),
+            (
+                "light:gone,dark:Nord",
+                true,
+                "light:Edamame Light,dark:Nord",
+            ),
+            ("light:gone,dark:Nord", false, "light:gone,dark:Nord"),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let _config = crate::test_env::EnvGuard::set("XDG_CONFIG_HOME", dir.path());
+            let _data = crate::test_env::EnvGuard::set("XDG_DATA_HOME", dir.path());
+            let path = Config::config_path().unwrap();
+            assert!(path.starts_with(dir.path()));
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, format!("theme = \"{theme}\"\n")).unwrap();
+
+            let loaded = Config::load(true, persist).unwrap();
+            assert_eq!(loaded.warnings.len(), 1);
+            assert!(matches!(
+                loaded.warnings[0].kind,
+                WarningKind::MissingTheme { persisted, .. } if persisted == persist
+            ));
+            if theme == "gone" {
+                assert!(loaded.theme.is_fallback);
+                let shown: Theme = (&loaded.theme).into();
+                assert_eq!(shown.h1, Theme::builtin("Edamame").unwrap().h1);
+            }
+
+            loaded.config.save().unwrap();
+            let on_disk = std::fs::read_to_string(&path).unwrap();
+            assert!(
+                on_disk.contains(&format!("theme = \"{want}\"")),
+                "{on_disk}"
+            );
         }
     }
 

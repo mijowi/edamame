@@ -68,11 +68,16 @@ impl ConfigWarningModal {
                 WarningKind::MissingTheme {
                     requested,
                     fallback,
+                    persisted,
                 } => {
                     body.push(Line::raw(format!("  Theme '{requested}' was not found.")));
-                    body.push(Line::raw(format!(
-                        "  Falling back to '{fallback}'; config.toml has been updated."
-                    )));
+                    // Unpersisted, the stand-in follows the light / dark mode, so it isn't named.
+                    body.push(Line::raw(if *persisted {
+                        format!("  Falling back to '{fallback}'; config.toml has been updated.")
+                    } else {
+                        "  A built-in theme will be used in its place; config.toml has not been changed."
+                            .to_owned()
+                    }));
                 }
             }
         }
@@ -270,24 +275,29 @@ mod tests {
     }
 
     #[test]
-    fn missing_theme_body_mentions_requested_and_fallback() {
-        let warnings = vec![ConfigWarning {
-            path: PathBuf::from("/home/u/.config/edamame/themes/solarized.toml"),
-            kind: WarningKind::MissingTheme {
-                requested: "solarized".into(),
-                fallback: "Edamame".into(),
-            },
-        }];
-        let modal = ConfigWarningModal::from_warnings(&warnings).expect("modal built");
-        let joined = modal
-            .body
-            .iter()
-            .map(|l| l.to_string())
-            .collect::<Vec<_>>()
-            .join("\n");
-        assert!(joined.contains("solarized"));
-        assert!(joined.contains("Edamame"));
-        assert!(joined.contains("config.toml has been updated"));
+    fn missing_theme_body_says_whether_config_toml_changed() {
+        for (persisted, want) in [
+            (true, "'Edamame'; config.toml has been updated"),
+            (false, "config.toml has not been changed"),
+        ] {
+            let warnings = vec![ConfigWarning {
+                path: PathBuf::from("/home/u/.config/edamame/themes/solarized.toml"),
+                kind: WarningKind::MissingTheme {
+                    requested: "solarized".into(),
+                    fallback: "Edamame".into(),
+                    persisted,
+                },
+            }];
+            let modal = ConfigWarningModal::from_warnings(&warnings).expect("modal built");
+            let joined = modal
+                .body
+                .iter()
+                .map(|l| l.to_string())
+                .collect::<Vec<_>>()
+                .join("\n");
+            assert!(joined.contains("solarized"));
+            assert!(joined.contains(want), "{joined}");
+        }
     }
 
     #[test]

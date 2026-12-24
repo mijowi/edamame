@@ -35,7 +35,7 @@ edamame displays Markdown *rendered* with headings, drawn tables, inline images,
 - **Search and replace**, with smartcase navigation
 - **Diff review for external changes** — when another app writes to your file, accept or reject each change hunk by hunk
 - **Vim mode**, optional — motions, operators, text objects, `:s` with a live preview
-- **27 themes**, and a documented format for writing your own
+- **28 themes**, and a documented format for writing your own
 - **HTML export**, and a hook for converting to other formats
 - **Footnotes, task lists, list continuation and renumbering**
 - Mouse support, fuzzy command palette, jump-to-heading, navigation history
@@ -54,7 +54,7 @@ Tables are drawn, not printed as pipes. `Tab` walks the cells, rows and columns 
 
 ### Themes
 
-27 built in, and a documented TOML format for writing your own.
+28 built in, and a documented TOML format for writing your own.
 
 ![A grid of edamame's built-in themes](https://raw.githubusercontent.com/mijowi/mijowi.com/refs/heads/main/edamame/media/themes.jpg)
 

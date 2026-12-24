@@ -12,7 +12,9 @@ use crossterm::event::{Event, KeyEventKind, MouseEvent, MouseEventKind};
 
 use crate::app::modal;
 use crate::config::sections::{DEFAULT_HANDLER, VIM_HANDLER};
-use crate::config::{Action, AppearanceMode, Config, KeyBindingOverrides, KeyMap, Theme};
+use crate::config::{
+    Action, AppearanceMode, Config, ConfigWarning, KeyBindingOverrides, KeyMap, Theme,
+};
 use crate::editor::{edit_ops, EditorState};
 use crate::input::mode_handler::default::DefaultHandler;
 use crate::input::ModeHandler;
@@ -1581,10 +1583,9 @@ impl App {
     /// Open the fuzzy-searchable theme picker; selecting a row sets the theme, saves, and
     /// reapplies the palette live.
     pub fn open_theme_picker(&mut self) {
-        let scheme_reported = self.capabilities.color_scheme.is_some();
         self.modal_stack.push(Box::new(modal::ThemePickerModal::new(
             &self.config,
-            scheme_reported,
+            &self.capabilities,
         )));
     }
 
@@ -1714,6 +1715,10 @@ impl App {
         theme_fallback::activate(&mut self.config, &self.capabilities);
         if self.config.theme != previous {
             self.apply_active_theme();
+        } else if self.theme_is_fallback {
+            // The stand-in for an unreadable theme follows the mode.  Its warnings were already
+            // shown.  A theme that did load stays as it is, whatever has become of its file.
+            self.load_theme_as(self.config.active_mode);
         }
     }
 
@@ -1733,17 +1738,24 @@ impl App {
     /// [`Self::apply_active_theme`] with a fallback of `mode`'s appearance if the theme can't be
     /// read: the theme picker previews the side that isn't in effect.
     pub(super) fn apply_theme_as(&mut self, mode: AppearanceMode) {
+        let warnings = self.load_theme_as(mode);
+        if let Some(modal) = modal::ConfigWarningModal::from_warnings(&warnings) {
+            self.modal_stack.push(Box::new(modal));
+        }
+    }
+
+    /// The silent half of [`Self::apply_theme_as`], returning the loader's warnings.
+    fn load_theme_as(&mut self, mode: AppearanceMode) -> Vec<ConfigWarning> {
         let truecolor = self.capabilities.color_depth == ColorDepth::TrueColor;
         let (theme_file, warnings) = Config::load_theme(&self.config.theme, mode, truecolor);
         let monochrome = self.capabilities.color_depth == ColorDepth::NoColor;
         let new_theme: &'static Theme =
             Box::leak(Box::new(Theme::from_file(&theme_file, monochrome)));
         self.theme = new_theme;
+        self.theme_is_fallback = theme_file.is_fallback;
         self.editor.set_theme(new_theme);
         self.needs_draw = true;
-        if let Some(modal) = modal::ConfigWarningModal::from_warnings(&warnings) {
-            self.modal_stack.push(Box::new(modal));
-        }
+        warnings
     }
 }
 

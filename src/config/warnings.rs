@@ -28,6 +28,11 @@ pub enum WarningKind {
     /// the dotted TOML path.
     InvalidValue { key: String, message: String },
     /// The active theme was neither a built-in nor a file in `themes/`.  A capability-appropriate
-    /// built-in is substituted and `config.toml` rewritten so this doesn't re-surface.
-    MissingTheme { requested: String, fallback: String },
+    /// built-in is substituted.  `persisted` says that `config.toml` now names it, which happens
+    /// only at startup, so this doesn't re-surface.
+    MissingTheme {
+        requested: String,
+        fallback: String,
+        persisted: bool,
+    },
 }

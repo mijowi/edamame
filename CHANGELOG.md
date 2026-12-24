@@ -12,6 +12,7 @@ Contributors: see [docs/dev/releasing.md](docs/dev/releasing.md) for how these n
 
 - edamame can follow your terminal's light or dark mode. Set **Appearance** to **Auto** in the theme picker and choose a theme for each. It works in terminals that report their color scheme, such as Ghostty, kitty, and foot, and updates when edamame starts or you return from an external editor.
 - You can choose separate light and dark themes in `config.toml` with `theme = "light:GitHub Light,dark:Nord"`.
+- New theme: Edamame Light, the light version of the default theme.
 - `Shift-PageUp` / `Shift-PageDown` extend the selection by a page.
 - `Shift`+click extends the selection to where you click, and holding the button and dragging keeps extending it. `Alt`+click does the same, for terminals such as foot that keep `Shift` with the mouse for their own text selection.
 
@@ -22,6 +23,9 @@ Contributors: see [docs/dev/releasing.md](docs/dev/releasing.md) for how these n
 
 ### Fixed
 
+- With `appearance = "light"`, a missing or unreadable theme file now falls back to a light theme instead of a dark one.
+- Naming a theme that isn't installed yet while editing the config from edamame no longer loses that name the next time a setting is saved, and the warning no longer says `config.toml` was updated when it wasn't.
+- In terminals without 24-bit color, a theme file with an error is no longer also reported as a theme the terminal can't display.
 - With line numbers on, text could wrap at the wrong place and clicks could land one character off in some documents.
 - Undo and redo now clear the selection. Before, it stayed at its old position, which could be over different text.
 - In Raw mode, clicking a line below an image now places the cursor on that line. Before, it could jump to the image's line.

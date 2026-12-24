@@ -1,6 +1,6 @@
 # Themes
 
-edamame ships 27 themes and lets you write your own.
+edamame ships 28 themes and lets you write your own.
 
 ---
 
@@ -22,7 +22,7 @@ edamame checks when it starts and when you return from an external editor, so if
 
 **Dark:** 256 Dark, Monochrome Dark, Ayu, Catppuccin, Dracula, Edamame, Everforest, GitHub Dark, Gruvbox, Kanagawa, Monokai, Nord, One Dark, Orng, Rainbow, Rosé Pine, Solarized Dark, SynthWave '84, Tokyo Night, Zenburn
 
-**Light:** 256 Light, Catppuccin Latte, GitHub Light, Gruvbox Light, Rosé Pine Dawn, Solarized Light, Tokyo Night Day
+**Light:** 256 Light, Catppuccin Latte, Edamame Light, GitHub Light, Gruvbox Light, Rosé Pine Dawn, Solarized Light, Tokyo Night Day
 
 ![The same document shown in three of edamame's built-in themes](https://raw.githubusercontent.com/mijowi/mijowi.com/refs/heads/main/edamame/media/themes.jpg)
 
@@ -251,9 +251,9 @@ This does not apply to hex themes, which is nearly all of them.
 
 **Auto always uses my light theme.** If you use Ghostty, give its `theme` setting a light and a dark theme; see [terminal-compatibility.md](terminal-compatibility.md#light-and-dark).
 
-**edamame says my theme is missing.** If `theme` names a file that isn't there, edamame falls back to a built-in, warns, and rewrites `config.toml` so it doesn't nag on every launch.
+**edamame says my theme is missing.** If `theme` names a file that isn't there, edamame falls back to a built-in, warns, and rewrites `config.toml` so it doesn't nag on every launch. The built-in is Edamame, or Edamame Light when `appearance` is `"light"`; with `"auto"` and a single theme, both are saved as a light/dark pair. If `theme` is already a pair, only the missing side is replaced. Without 24-bit color it is `256 Dark` or `256 Light` instead. When you edit the config from within edamame, the built-in is only shown and `config.toml` keeps the name you typed, so you can add the theme file afterward. If the file still isn't there the next time edamame starts, the name is replaced.
 
-**My theme file has an error.** Parse failures fall back to the default theme with a warning naming the file. Unknown keys are kept and reported rather than rejected, so a theme written by a different version still loads.
+**My theme file has an error.** Parse failures fall back to the same built-ins, without changing `config.toml`, with a warning naming the file. Unknown keys are kept and reported rather than rejected, so a theme written by a different version still loads.
 
 **Colors look wrong or washed out.** Your terminal probably lacks 24-bit color — see the note at the top, and [terminal-compatibility.md](terminal-compatibility.md#color). Check with `Ctrl-P` → "Open welcome / terminal setup".
 

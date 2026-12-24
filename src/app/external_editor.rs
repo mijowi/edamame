@@ -103,6 +103,7 @@ impl App {
                 let new_theme: &'static Theme =
                     Box::leak(Box::new(Theme::from_file(&theme_file, monochrome)));
                 self.theme = new_theme;
+                self.theme_is_fallback = theme_file.is_fallback;
                 self.editor.set_theme(new_theme);
                 // Everything else the editor reads out of `Config`, through the one site
                 // `App::new` and the document-swap path share, so no setting is silently

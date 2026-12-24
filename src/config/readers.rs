@@ -14,7 +14,7 @@ use super::sections::{
     AppearanceMode, AUTOSAVE_IDLE_MS_DEFAULT, AUTOSAVE_IDLE_MS_MAX_EXCLUSIVE,
     AUTOSAVE_IDLE_MS_MIN_EXCLUSIVE,
 };
-use super::theme::{Theme, DEFAULT_LIGHT_THEME};
+use super::theme::{fallback_theme_name_for, Theme};
 use super::theme_file::ThemeFile;
 use super::warnings::{ConfigWarning, WarningKind};
 
@@ -212,61 +212,32 @@ pub(super) fn read_keybindings(
     overrides
 }
 
-/// Substituted when the active theme is missing and `truecolor` is `true`.
-pub const TRUECOLOR_FALLBACK_THEME: &str = "Edamame";
-/// Substituted when the active theme is missing and `truecolor` is `false`; renders
-/// faithfully on 256-color and even 16-color terminals.
-pub const INDEXED_FALLBACK_THEME: &str = "256 Dark";
-
-/// The built-in substituted when no theme file is read: [`TRUECOLOR_FALLBACK_THEME`] on a
-/// 24-bit terminal, [`INDEXED_FALLBACK_THEME`] otherwise.
-pub fn fallback_theme_name(truecolor: bool) -> &'static str {
-    if truecolor {
-        TRUECOLOR_FALLBACK_THEME
-    } else {
-        INDEXED_FALLBACK_THEME
+/// The built-in [`fallback_theme_name_for`] names, marked as standing in for another theme.
+pub(super) fn fallback_theme_file(mode: AppearanceMode, truecolor: bool) -> ThemeFile {
+    let theme = Theme::builtin(fallback_theme_name_for(mode, truecolor))
+        .expect("the fallback is a built-in");
+    ThemeFile {
+        is_fallback: true,
+        ..(&theme).into()
     }
-}
-
-/// [`fallback_theme_name`] for one side of a dark / light pair.  The light one is an indexed theme,
-/// so it needs no `truecolor` distinction.
-pub(super) fn fallback_theme_name_for(mode: AppearanceMode, truecolor: bool) -> &'static str {
-    match mode {
-        AppearanceMode::Dark => fallback_theme_name(truecolor),
-        AppearanceMode::Light => DEFAULT_LIGHT_THEME,
-    }
-}
-
-/// The built-in [`fallback_theme_name`] names.
-pub fn fallback_theme(truecolor: bool) -> Theme {
-    Theme::builtin(fallback_theme_name(truecolor)).expect("built-in fallback name is valid")
 }
 
 /// Read the active theme file.
 ///
 /// `Some(name)` in the second slot means the requested theme was missing on disk (and
-/// wasn't a built-in) and `name` was substituted; the caller must persist that rename to
+/// wasn't a built-in) and `name` was substituted; at startup the caller persists that rename to
 /// `config.toml` so the substitution doesn't recur.  Every other case yields `None`,
 /// including a parse error (the same built-in, unpersisted) and a blank file (a valid opt-out of
-/// styling).  `truecolor` picks between the two fallback constants.
+/// styling).  `mode` and `truecolor` pick the built-in, through [`fallback_theme_name_for`].
 pub(super) fn read_theme_named(
     config_dir: &Path,
     name: &str,
+    mode: AppearanceMode,
     truecolor: bool,
     warnings: &mut Vec<ConfigWarning>,
 ) -> (ThemeFile, Option<String>) {
-    read_theme_or(config_dir, name, fallback_theme_name(truecolor), warnings)
-}
-
-/// [`read_theme_named`] with the substitute named by the caller; `fallback` must be a built-in.
-pub(super) fn read_theme_or(
-    config_dir: &Path,
-    name: &str,
-    fallback: &'static str,
-    warnings: &mut Vec<ConfigWarning>,
-) -> (ThemeFile, Option<String>) {
-    let fallback_file =
-        || ThemeFile::from(&Theme::builtin(fallback).expect("the fallback is a built-in"));
+    let fallback = fallback_theme_name_for(mode, truecolor);
+    let fallback_file = || fallback_theme_file(mode, truecolor);
     // Built-ins win on name collision: `themes/default.toml` is ignored if `default` is one.
     if let Some(theme) = Theme::builtin(name) {
         return ((&theme).into(), None);
@@ -301,6 +272,7 @@ pub(super) fn read_theme_or(
             kind: WarningKind::MissingTheme {
                 requested: name.to_string(),
                 fallback: fallback.to_string(),
+                persisted: false,
             },
         });
         return (fallback_file(), Some(fallback.to_string()));
@@ -626,19 +598,32 @@ mod tests {
 
         // `ThemeFile` has no `PartialEq`; its TOML rendering stands in.
         let render = |f: &ThemeFile| toml::to_string(f).expect("theme file serialises");
-        let builtin = render(&(&Theme::builtin(TRUECOLOR_FALLBACK_THEME).unwrap()).into());
+        let builtin =
+            render(&(&Theme::builtin(crate::config::theme::DEFAULT_DARK_THEME).unwrap()).into());
 
         let mut warnings = Vec::new();
         {
             let _disabled = crate::config::persistence::SuppressGuard::new();
-            let (file, fallback) = read_theme_named(dir.path(), "mine", true, &mut warnings);
+            let (file, fallback) = read_theme_named(
+                dir.path(),
+                "mine",
+                AppearanceMode::Dark,
+                true,
+                &mut warnings,
+            );
             assert_eq!(fallback, None, "nothing to persist — the file went unread");
             assert!(warnings.is_empty(), "excluded is not missing: {warnings:?}");
             assert_eq!(render(&file), builtin);
         }
 
         // Ungated, the same call reads the file — so the above is about the gate.
-        let (file, fallback) = read_theme_named(dir.path(), "mine", true, &mut warnings);
+        let (file, fallback) = read_theme_named(
+            dir.path(),
+            "mine",
+            AppearanceMode::Dark,
+            true,
+            &mut warnings,
+        );
         assert_eq!(fallback, None);
         assert_ne!(
             render(&file),

@@ -402,6 +402,7 @@ pub const BUILTIN_THEMES: &[(&str, ThemeCtor)] = &[
     ("Catppuccin Latte", super::themes::catppuccin_latte::theme),
     ("Dracula", super::themes::dracula::theme),
     ("Edamame", super::themes::edamame::theme),
+    ("Edamame Light", super::themes::edamame_light::theme),
     ("Everforest", super::themes::everforest::theme),
     ("GitHub Dark", super::themes::github_dark::theme),
     ("GitHub Light", super::themes::github_light::theme),
@@ -428,6 +429,7 @@ pub const BUILTIN_THEMES: &[(&str, ThemeCtor)] = &[
 pub const THEME_COUNTERPARTS: &[(&str, &str)] = &[
     ("256 Dark", "256 Light"),
     ("Catppuccin", "Catppuccin Latte"),
+    ("Edamame", "Edamame Light"),
     ("GitHub Dark", "GitHub Light"),
     ("Gruvbox", "Gruvbox Light"),
     ("Rosé Pine", "Rosé Pine Dawn"),
@@ -435,13 +437,12 @@ pub const THEME_COUNTERPARTS: &[(&str, &str)] = &[
     ("Tokyo Night", "Tokyo Night Day"),
 ];
 
-/// Default theme name when the user toggles mode to Dark and the
-/// previously-active theme has no counterpart.
+/// The dark theme used when nothing names a usable one, on a terminal with 24-bit color.  See
+/// [`fallback_theme_name_for`].
 pub const DEFAULT_DARK_THEME: &str = "Edamame";
 
-/// Default theme name when the user toggles mode to Light and the
-/// previously-active theme has no counterpart.
-pub const DEFAULT_LIGHT_THEME: &str = "256 Light";
+/// The light counterpart of [`DEFAULT_DARK_THEME`].
+pub const DEFAULT_LIGHT_THEME: &str = "Edamame Light";
 
 /// The two built-ins authored against the xterm-256 cube.  Every RGB built-in picks
 /// 24-bit colors an indexed terminal quantizes, often to identical fg/bg, so these are the
@@ -477,6 +478,17 @@ pub fn indexed_fallback_theme(current: &str, configured: AppearanceMode) -> Opti
     })
 }
 
+/// The built-in of `mode`'s appearance to use when a theme file can't be read, or when the user
+/// flips to `mode` from a theme with no counterpart.  Without 24-bit color it is an indexed theme.
+pub fn fallback_theme_name_for(mode: AppearanceMode, truecolor: bool) -> &'static str {
+    match (mode, truecolor) {
+        (AppearanceMode::Dark, true) => DEFAULT_DARK_THEME,
+        (AppearanceMode::Light, true) => DEFAULT_LIGHT_THEME,
+        (AppearanceMode::Dark, false) => INDEXED_DARK_THEME,
+        (AppearanceMode::Light, false) => INDEXED_LIGHT_THEME,
+    }
+}
+
 /// The cross-mode sibling of `name` from [`THEME_COUNTERPARTS`], in either direction.
 pub fn counterpart_theme(name: &str) -> Option<&'static str> {
     for (a, b) in THEME_COUNTERPARTS {
@@ -491,18 +503,18 @@ pub fn counterpart_theme(name: &str) -> Option<&'static str> {
 }
 
 /// The theme to preview when appearance mode flips to `target`: `current`'s counterpart
-/// if it classifies as `target`, else the mode's default.  Shared by the theme picker and
-/// the settings overlay so both previews agree.
-pub fn resolve_theme_for_mode_switch(current: &str, target: AppearanceMode) -> String {
+/// if it classifies as `target`, else [`fallback_theme_name_for`].
+pub fn resolve_theme_for_mode_switch(
+    current: &str,
+    target: AppearanceMode,
+    truecolor: bool,
+) -> String {
     if let Some(sibling) = counterpart_theme(current) {
         if theme_appearance(sibling) == Some(target) {
             return sibling.to_owned();
         }
     }
-    match target {
-        AppearanceMode::Dark => DEFAULT_DARK_THEME.to_owned(),
-        AppearanceMode::Light => DEFAULT_LIGHT_THEME.to_owned(),
-    }
+    fallback_theme_name_for(target, truecolor).to_owned()
 }
 
 /// A user theme's cached classification, keyed on mtime so a mid-session edit invalidates.
@@ -1146,6 +1158,7 @@ mod tests {
         let expected_light: &[&str] = &[
             "256 Light",
             "Catppuccin Latte",
+            "Edamame Light",
             "GitHub Light",
             "Gruvbox Light",
             "Rosé Pine Dawn",
@@ -1252,32 +1265,39 @@ mod tests {
     fn counterpart_theme_is_bidirectional() {
         assert_eq!(counterpart_theme("256 Dark"), Some("256 Light"));
         assert_eq!(counterpart_theme("256 Light"), Some("256 Dark"));
-        assert_eq!(counterpart_theme("Edamame"), None);
+        assert_eq!(counterpart_theme("Edamame"), Some("Edamame Light"));
+        assert_eq!(counterpart_theme("Dracula"), None);
         assert_eq!(counterpart_theme("nonexistent"), None);
     }
 
     #[test]
     fn resolve_theme_for_mode_switch_uses_counterpart_when_available() {
         assert_eq!(
-            resolve_theme_for_mode_switch("256 Dark", AppearanceMode::Light),
+            resolve_theme_for_mode_switch("256 Dark", AppearanceMode::Light, true),
             "256 Light",
         );
         assert_eq!(
-            resolve_theme_for_mode_switch("256 Light", AppearanceMode::Dark),
+            resolve_theme_for_mode_switch("256 Light", AppearanceMode::Dark, true),
             "256 Dark",
         );
     }
 
     #[test]
     fn resolve_theme_for_mode_switch_falls_back_to_default() {
-        assert_eq!(
-            resolve_theme_for_mode_switch("Edamame", AppearanceMode::Light),
-            DEFAULT_LIGHT_THEME,
-        );
-        assert_eq!(
-            resolve_theme_for_mode_switch("Dracula", AppearanceMode::Light),
-            DEFAULT_LIGHT_THEME,
-        );
+        use AppearanceMode::{Dark, Light};
+        for (current, target, truecolor, want) in [
+            ("Dracula", Light, true, "Edamame Light"),
+            ("no-such-theme", Dark, true, "Edamame"),
+            // An RGB default would be unreadable without 24-bit color.
+            ("Monochrome Dark", Light, false, "256 Light"),
+            ("no-such-theme", Dark, false, "256 Dark"),
+        ] {
+            assert_eq!(
+                resolve_theme_for_mode_switch(current, target, truecolor),
+                want,
+                "{current} {target:?} {truecolor}",
+            );
+        }
     }
 
     #[test]

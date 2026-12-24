@@ -4,7 +4,7 @@
 
 use std::path::Path;
 
-use super::readers::{INDEXED_FALLBACK_THEME, TRUECOLOR_FALLBACK_THEME};
+use super::theme::{DEFAULT_DARK_THEME, INDEXED_DARK_THEME};
 
 /// The annotated reference `config.toml` compiled into the binary.
 ///
@@ -21,7 +21,7 @@ pub(super) const REFERENCE_CONFIG_TOML: &str = include_str!("../../config/config
 /// `themes/<builtin>.toml` is written; the empty directory exists for custom themes.
 ///
 /// `truecolor` selects the seeded `theme`: indexed-color terminals quantize
-/// [`TRUECOLOR_FALLBACK_THEME`] badly, so they are seeded with [`INDEXED_FALLBACK_THEME`].
+/// [`DEFAULT_DARK_THEME`] badly, so they are seeded with [`INDEXED_DARK_THEME`].
 pub(super) fn ensure_default_files_in(dir: &Path, truecolor: bool) {
     if let Err(e) = std::fs::create_dir_all(dir) {
         tracing::warn!(error = %e, dir = %dir.display(), "failed to create config dir");
@@ -61,8 +61,8 @@ fn seed_config_toml(truecolor: bool) -> String {
         return REFERENCE_CONFIG_TOML.to_owned();
     }
     REFERENCE_CONFIG_TOML.replacen(
-        &format!("theme = \"{TRUECOLOR_FALLBACK_THEME}\""),
-        &format!("theme = \"{INDEXED_FALLBACK_THEME}\""),
+        &format!("theme = \"{DEFAULT_DARK_THEME}\""),
+        &format!("theme = \"{INDEXED_DARK_THEME}\""),
         1,
     )
 }
@@ -170,9 +170,9 @@ mod tests {
     fn seed_swaps_theme_for_indexed_terminals() {
         // The reference config must keep spelling the default as a plain `theme = "…"`
         // assignment, or the swap would silently no-op.
-        assert!(REFERENCE_CONFIG_TOML.contains(&format!("theme = \"{TRUECOLOR_FALLBACK_THEME}\"")));
+        assert!(REFERENCE_CONFIG_TOML.contains(&format!("theme = \"{DEFAULT_DARK_THEME}\"")));
         let seeded = seed_config_toml(false);
-        assert!(seeded.contains(&format!("theme = \"{INDEXED_FALLBACK_THEME}\"")));
-        assert!(!seeded.contains(&format!("theme = \"{TRUECOLOR_FALLBACK_THEME}\"")));
+        assert!(seeded.contains(&format!("theme = \"{INDEXED_DARK_THEME}\"")));
+        assert!(!seeded.contains(&format!("theme = \"{DEFAULT_DARK_THEME}\"")));
     }
 }

@@ -33,7 +33,7 @@ Three ways, all showing the same five capabilities:
 
 edamame detects three tiers: **truecolor** (24-bit), **256 colors**, and **no color**.
 
-Most of the 27 built-in themes pick 24-bit colors, which a 256-color terminal quantizes — routinely landing a foreground and its background on the same entry, which is unreadable rather than merely approximate. So below truecolor edamame switches to whichever of `256 Dark` / `256 Light` matches your current theme's appearance, and tells you why.
+Most of the 28 built-in themes pick 24-bit colors, which a 256-color terminal quantizes — routinely landing a foreground and its background on the same entry, which is unreadable rather than merely approximate. So below truecolor edamame switches to whichever of `256 Dark` / `256 Light` matches your current theme's appearance, and tells you why.
 
 **That switch lasts for the session only.** Your `config.toml` keeps the theme you chose, so one config shared between a capable machine and a limited one is never clobbered. `256 Dark`, `256 Light` and `Monochrome Dark` are the three themes designed for weaker terminals; they're exempt from the substitution.
 
