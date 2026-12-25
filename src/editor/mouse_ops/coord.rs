@@ -8,6 +8,8 @@ use crate::markdown::table_layout;
 /// The rendered line under document-area `row` (scroll- and wrap-aware): its index into
 /// `parsed.lines`, and the sub-row within it.
 pub(super) fn rendered_line_at_row(state: &EditorState, row: usize) -> Option<(usize, usize)> {
+    // A row inside the virtual typewriter top padding is not document content.
+    let row = state.doc_screen_row(row)?;
     let lines = &state.parsed.lines;
     if lines.is_empty() {
         return None;
@@ -40,6 +42,8 @@ pub(super) fn click_to_char_offset(
     row: usize,
     viewport_width: usize,
 ) -> Option<usize> {
+    // A click inside the virtual typewriter top padding lands on nothing.
+    state.doc_screen_row(row)?;
     match state.mode {
         Mode::Raw => Some(raw_click_to_offset(state, col, row, viewport_width)),
         Mode::Preview | Mode::Rendered => {
@@ -57,6 +61,9 @@ fn raw_click_to_offset(
     row: usize,
     viewport_width: usize,
 ) -> usize {
+    let Some(row) = state.doc_screen_row(row) else {
+        return state.buffer.len_chars();
+    };
     let line_count = state.buffer.line_count();
     let width = viewport_width.max(1);
     let (mut target_line, mut first_sub_row) = state.raw_line_at_visual_row(state.scroll, width);
@@ -228,6 +235,7 @@ fn walk_rendered_rows(
     row: usize,
     viewport_width: usize,
 ) -> Option<(usize, usize)> {
+    let row = state.doc_screen_row(row)?;
     let lines = &state.parsed.lines;
     if lines.is_empty() {
         return None;

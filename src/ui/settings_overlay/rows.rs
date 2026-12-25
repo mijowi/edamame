@@ -28,6 +28,7 @@ pub(crate) const LABEL_SHOW_REMOTE_IMAGES: &str = "  Show remote images";
 pub(crate) const LABEL_AUTOSAVE: &str = "Autosave";
 pub(crate) const LABEL_LIMIT_WIDTH: &str = "Limit editor width";
 pub(crate) const LABEL_DIFF_ON_CHANGE: &str = "Diff when file changes";
+pub(crate) const LABEL_TYPEWRITER_MODE: &str = "Typewriter mode";
 pub(crate) const LABEL_TABLE_BUTTONS: &str = "Show table buttons";
 pub(crate) const LABEL_CHECK_UPDATES: &str = "Check for updates";
 pub(crate) const LABEL_DAILY_TIPS: &str = "Daily tips";
@@ -311,6 +312,27 @@ pub(super) fn build_rows() -> Vec<RowDef> {
                 write_value: Some(|c, v| {
                     if let controls::ControlValue::Toggle(b) = v {
                         c.editor.reflow = b;
+                    }
+                }),
+                options: Some(controls::Control::Toggle),
+                disabled: None,
+            },
+        },
+        RowDef {
+            label: LABEL_TYPEWRITER_MODE,
+            description: Some(
+                "\nKeep the editing cursor vertically centered; mouse scrolling stays free",
+            ),
+            describe: None,
+            kind: RowKind {
+                focusable: true,
+                action: RowAction::Cycle,
+                read: |c, _| bool_label(c.editor.typewriter_mode).to_owned(),
+                write_string: no_write,
+                read_value: Some(|c| controls::ControlValue::Toggle(c.editor.typewriter_mode)),
+                write_value: Some(|c, v| {
+                    if let controls::ControlValue::Toggle(b) = v {
+                        c.editor.typewriter_mode = b;
                     }
                 }),
                 options: Some(controls::Control::Toggle),

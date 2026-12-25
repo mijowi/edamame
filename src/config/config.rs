@@ -1972,4 +1972,32 @@ appearance = \"dark\"
         assert!(out.contains("mouse_scroll_lines = 1"));
         assert!(out.contains("# explicit"));
     }
+
+    #[test]
+    fn typewriter_setting_round_trips_in_annotated_config() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        let mut config = Config::default();
+        assert!(!config.editor.typewriter_mode);
+        std::fs::write(&path, "[editor]\n# Writing mode\ntypewriter_mode = true\n").unwrap();
+        let loaded: Config = toml::from_str("[editor]\ntypewriter_mode = true\n").unwrap();
+        assert!(loaded.editor.typewriter_mode);
+        config.editor.typewriter_mode = true;
+        let out = save_merge(&config, &path).unwrap();
+        assert!(out.contains("# Writing mode"));
+        assert!(out.contains("typewriter_mode = true"));
+        let round: Config = toml::from_str(&out).unwrap();
+        assert!(round.editor.typewriter_mode);
+
+        // Settings-overlay save onto a config that only has the commented reference line.
+        std::fs::write(&path, "[editor]\n# Writing mode\n").unwrap();
+        let inserted = save_merge(&config, &path).unwrap();
+        assert!(inserted.contains("# Writing mode"));
+        assert!(
+            inserted.contains("typewriter_mode = true"),
+            "expected the non-default setting inserted:\n{inserted}"
+        );
+        let round: Config = toml::from_str(&inserted).unwrap();
+        assert!(round.editor.typewriter_mode);
+    }
 }

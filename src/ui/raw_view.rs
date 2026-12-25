@@ -69,7 +69,7 @@ impl<'a> StatefulWidget for RawView<'a> {
         let rope_len_bytes = self.state.buffer.rope().len_bytes();
         let yank_flash = self.state.active_yank_flash();
 
-        let mut vis_row: usize = 0;
+        let mut vis_row: usize = self.state.typewriter_padding();
         let (mut buf_line, mut first_sub_row) = self
             .state
             .raw_line_at_visual_row(view_state.scroll, width.max(1));
@@ -443,5 +443,48 @@ mod tests {
             })
             .collect();
         assert_eq!(row, "klmnopqrst");
+    }
+
+    #[test]
+    fn typewriter_renders_raw_top_padding_to_center_first_line() {
+        let theme = theme();
+        let mut state = EditorState::new(Buffer::from_str("hello\n"), theme);
+        state.mode = crate::editor::Mode::Raw;
+        state.set_typewriter_mode(true);
+        state.set_viewport_width(20);
+        state.recenter_cursor(10, 20);
+        let mut view_state = RawViewState::default();
+
+        let backend = TestBackend::new(20, 10);
+        let mut terminal = Terminal::new(backend).unwrap();
+        terminal
+            .draw(|frame| {
+                let view = RawView {
+                    visual_kind: None,
+                    state: &state,
+                    theme,
+                    cursor_style: theme.status_mode_raw,
+                };
+                StatefulWidget::render(view, frame.area(), frame.buffer_mut(), &mut view_state);
+            })
+            .unwrap();
+
+        let row_text = |y: u16| -> String {
+            (0..20u16)
+                .map(|x| {
+                    terminal
+                        .backend()
+                        .buffer()
+                        .cell((x, y))
+                        .map_or(' ', |c| c.symbol().chars().next().unwrap_or(' '))
+                })
+                .collect::<String>()
+                .trim_end()
+                .to_owned()
+        };
+        assert_eq!(row_text(5), "hello");
+        for y in 0..5u16 {
+            assert_eq!(row_text(y), "", "row {y} must stay blank");
+        }
     }
 }

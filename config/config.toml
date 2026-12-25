@@ -30,6 +30,11 @@ appearance = "dark"
 # inside list items, blockquotes and footnotes too.
 # reflow = true
 
+# Experimental typewriter mode: keep the editing cursor vertically centered,
+# including at document start/end and on wrapped CJK lines. Mouse scrolling
+# stays free until the next cursor or editing action.
+# typewriter_mode = false
+
 # Up/Down move by visual (wrapped) rows, keeping the screen column.
 # visual_line_nav = true
 

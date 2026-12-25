@@ -44,6 +44,10 @@ pub struct SubstitutePreview {
     saved_cursor: usize,
     /// Viewport scroll at session start, restored on cancel only.
     saved_scroll: usize,
+    /// Typewriter view snapshot: free-scroll padding and the manual-scroll flag, restored with
+    /// the view on cancel and on a keystroke that ends the session.
+    saved_padding: usize,
+    saved_manual_scroll: bool,
     /// The `<details>` choices at session start, restored on every recompute and at the end:
     /// parking on the first match opens its section.
     saved_details: DetailsState,
@@ -153,10 +157,15 @@ pub fn update_substitute_preview(
     viewport_height: usize,
     viewport_width: usize,
 ) {
-    let (saved_cursor, saved_scroll, saved_details, had_prior) =
+    let (saved_cursor, saved_scroll, saved_padding, saved_manual_scroll, saved_details, had_prior) =
         match editor.substitute_preview.take() {
             Some(mut prior) => {
-                let saved = (prior.saved_cursor, prior.saved_scroll);
+                let saved = (
+                    prior.saved_cursor,
+                    prior.saved_scroll,
+                    prior.saved_padding,
+                    prior.saved_manual_scroll,
+                );
                 let details = std::mem::take(&mut prior.saved_details);
                 if !apply_revert(editor, prior) {
                     // Revert refused (version mismatch): end the session outright, since a
@@ -165,11 +174,13 @@ pub fn update_substitute_preview(
                     return;
                 }
                 editor.restore_details(&details);
-                (saved.0, saved.1, details, true)
+                (saved.0, saved.1, saved.2, saved.3, details, true)
             }
             None => (
                 editor.cursor.offset,
                 editor.scroll,
+                editor.typewriter_top_padding,
+                editor.typewriter_manual_scroll,
                 editor.details.clone(),
                 false,
             ),
@@ -189,6 +200,10 @@ pub fn update_substitute_preview(
     let Some(plan) = plan else {
         if had_prior {
             editor.restore_view(saved_cursor, Some(saved_scroll));
+            // Typewriter free-scroll state lives in padding + manual flag as well as scroll;
+            // restore the view the prompt opened on, not the preview's parked one.
+            editor.typewriter_top_padding = saved_padding;
+            editor.typewriter_manual_scroll = saved_manual_scroll;
         }
         return;
     };
@@ -217,7 +232,13 @@ pub fn update_substitute_preview(
             .min(editor.buffer.line_count().saturating_sub(1)),
     );
     editor.place_cursor(target);
-    editor.scroll_cursor_comfortably_into_view(viewport_height, viewport_width);
+    // Match the search jump: in typewriter mode the keyboard park recenters the cursor and
+    // clears free scroll, so scroll and top padding can never both stay positive.
+    if editor.typewriter_active() {
+        editor.recenter_cursor(viewport_height, viewport_width);
+    } else {
+        editor.scroll_cursor_comfortably_into_view(viewport_height, viewport_width);
+    }
 
     editor.substitute_preview = Some(SubstitutePreview {
         highlights: plan.highlights,
@@ -225,6 +246,8 @@ pub fn update_substitute_preview(
         applied_version,
         saved_cursor,
         saved_scroll,
+        saved_padding,
+        saved_manual_scroll,
         saved_details,
     });
 }
@@ -239,10 +262,16 @@ pub fn clear_substitute_preview(editor: &mut EditorState, restore_view: bool) ->
     };
     let saved_cursor = preview.saved_cursor;
     let saved_scroll = preview.saved_scroll;
+    let saved_padding = preview.saved_padding;
+    let saved_manual_scroll = preview.saved_manual_scroll;
     let saved_details = std::mem::take(&mut preview.saved_details);
     if apply_revert(editor, preview) {
         editor.restore_details(&saved_details);
         editor.restore_view(saved_cursor, restore_view.then_some(saved_scroll));
+        if restore_view {
+            editor.typewriter_top_padding = saved_padding;
+            editor.typewriter_manual_scroll = saved_manual_scroll;
+        }
     }
     true
 }
@@ -481,6 +510,65 @@ mod tests {
         assert_eq!(st.scroll, 1, "scroll restored on cancel");
         assert!(st.substitute_preview.is_none());
         assert!(!clear_substitute_preview(&mut st, true), "already cleared");
+    }
+
+    #[test]
+    fn typewriter_raw_preview_after_free_scroll_recenters_and_restores_padding() {
+        let src = (0..30)
+            .map(|i| format!("line {i:02}\n"))
+            .collect::<String>();
+        let mut st = editor(&src);
+        st.mode = crate::editor::Mode::Raw;
+        st.set_viewport_width(20);
+        st.set_reflow(false);
+        st.set_typewriter_mode(true);
+        st.place_cursor(5 * 8);
+        st.recenter_cursor(20, 20);
+        assert_eq!(st.typewriter_top_padding, 5);
+        // Manual wheel consumes part of the top padding: padding 2, scroll 0, free-scroll set.
+        crate::editor::mouse_ops::scroll_by_mouse(&mut st, 3, 20);
+        assert_eq!(st.typewriter_top_padding, 2);
+        assert_eq!(st.scroll, 0);
+        assert!(st.typewriter_manual_scroll);
+
+        update_substitute_preview(&mut st, "%s/line 20/XX/", None, 20, 20);
+        assert_eq!(st.buffer.contents().lines().nth(20), Some("XX"));
+        assert!(
+            !(st.scroll > 0 && st.typewriter_top_padding > 0),
+            "substitute preview jump must not leave scroll={} and padding={} both positive",
+            st.scroll,
+            st.typewriter_top_padding
+        );
+        assert_eq!(
+            st.cursor_screen_row(20),
+            10,
+            "preview jump recenters the typewriter cursor"
+        );
+        assert!(
+            !st.typewriter_manual_scroll,
+            "preview jump clears the free-scroll state"
+        );
+
+        // Esc/cancel restores the pre-prompt view, including the padding the wheel left.
+        assert!(clear_substitute_preview(&mut st, /*restore_view=*/ true));
+        assert_eq!(st.buffer.contents().lines().nth(20), Some("line 20"));
+        assert_eq!(st.cursor.offset, 5 * 8);
+        assert_eq!(st.scroll, 0);
+        assert_eq!(st.typewriter_top_padding, 2, "pre-prompt padding restored");
+        assert!(
+            st.typewriter_manual_scroll,
+            "pre-prompt free scroll restored"
+        );
+        assert_eq!(st.cursor_screen_row(20), 7);
+
+        // Backspacing to a non-substitute line also restores the pre-prompt view.
+        update_substitute_preview(&mut st, "%s/line 20/XX/", None, 20, 20);
+        update_substitute_preview(&mut st, "w", None, 20, 20);
+        assert_eq!(st.buffer.contents().lines().nth(20), Some("line 20"));
+        assert_eq!(st.cursor.offset, 5 * 8);
+        assert_eq!(st.scroll, 0);
+        assert_eq!(st.typewriter_top_padding, 2);
+        assert!(st.typewriter_manual_scroll);
     }
 
     #[test]

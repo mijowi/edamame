@@ -254,7 +254,9 @@ pub(super) fn delete_table_row_at(
     state.apply_delta(char_delta);
     state.last_table_delete_at = Some(Instant::now());
     state.update_cursor_block();
-    state.ensure_cursor_visible(viewport_height, viewport_width);
+    // A mouse-driven delete is pointer positioning: under typewriter mode it must keep the
+    // text under the pointer instead of recentering (which would jump the page).
+    super::keep_text_under_pointer(state, viewport_height, viewport_width);
 }
 
 /// Click-driven delete of a single table column — [`delete_table_row_at`] on the other axis,
@@ -282,7 +284,7 @@ pub(super) fn delete_table_column_at(
     state.apply_delta(char_delta);
     state.last_table_delete_at = Some(Instant::now());
     state.update_cursor_block();
-    state.ensure_cursor_visible(viewport_height, viewport_width);
+    super::keep_text_under_pointer(state, viewport_height, viewport_width);
 }
 
 /// Commit a column-drag release: move the source column to the hover

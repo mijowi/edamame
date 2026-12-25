@@ -28,11 +28,15 @@ impl App {
         let entries = collect_heading_entries(&self.editor, doc_width);
         let focused = preselected_index(&entries, self.editor.section_anchor_line(doc_width));
         let original_scroll = self.editor.scroll;
+        let original_padding = self.editor.typewriter_top_padding;
+        let original_manual_scroll = self.editor.typewriter_manual_scroll;
         self.modal_stack
             .push(Box::new(super::modal::SectionPickerModal::new(
                 entries,
                 focused,
                 original_scroll,
+                original_padding,
+                original_manual_scroll,
             )));
         self.needs_draw = true;
     }
@@ -45,15 +49,37 @@ impl App {
     }
 
     /// Esc path: restore the viewport snapshot, clearing any pending preview so a mid-flight
-    /// debounce can't fire after the revert.
-    pub(crate) fn cancel_section_jump(&mut self, original_scroll: usize) {
+    /// debounce can't fire after the revert.  The typewriter top padding and free-scroll flag
+    /// are part of the snapshot: preview moves the view in signed offset space and consumes them.
+    pub(crate) fn cancel_section_jump(
+        &mut self,
+        original_scroll: usize,
+        original_padding: usize,
+        original_manual_scroll: bool,
+    ) {
         self.section_jump_pending_since = None;
         self.section_jump_target_scroll = None;
-        if self.editor.scroll != original_scroll {
-            self.editor.scroll = original_scroll;
+        let changed = self.editor.scroll != original_scroll
+            || self.editor.typewriter_top_padding != original_padding;
+        self.editor.scroll = original_scroll;
+        self.editor.typewriter_top_padding = original_padding;
+        self.editor.typewriter_manual_scroll = original_manual_scroll;
+        if changed {
             self.mark_scrolling();
         }
         self.needs_draw = true;
+    }
+
+    /// Apply a section target scroll.  In typewriter mode the view is one signed offset
+    /// (`scroll` minus top padding), so moving it through the offset setter keeps the two from
+    /// both being positive and marks the view freely scrolled until a keyboard jump recenters.
+    fn apply_section_scroll(&mut self, target: usize) {
+        if self.editor.typewriter_active() {
+            self.editor.set_typewriter_view_offset(target as isize);
+            self.editor.typewriter_manual_scroll = true;
+        } else {
+            self.editor.scroll = target;
+        }
     }
 
     /// Enter path: apply the target scroll immediately and move the cursor to the end of
@@ -71,12 +97,31 @@ impl App {
             } else {
                 target_scroll
             };
-        let scroll_changed = self.editor.scroll != target_scroll;
-        self.editor.scroll = target_scroll;
-        let end_offset = end_of_line_offset(&self.editor, buffer_line);
-        self.editor.cursor.offset = end_offset;
-        self.editor.cursor.preferred_col = self.editor.cursor.cell_col(&self.editor.buffer);
-        self.editor.update_cursor_block();
+        let scroll_changed = if self.editor.typewriter_active() {
+            let before = self.editor.typewriter_view_offset();
+            let end_offset = end_of_line_offset(&self.editor, buffer_line);
+            self.editor.cursor.offset = end_offset;
+            self.editor.cursor.preferred_col = self.editor.cursor.cell_col(&self.editor.buffer);
+            self.editor.update_cursor_block();
+            // A keyboard jump recenters on the cursor, matching the search-jump path and
+            // clearing free scroll so scroll and top padding cannot both stay positive.
+            if self.editor.viewport_height > 0 && self.editor.viewport_width > 0 {
+                self.editor
+                    .recenter_cursor(self.editor.viewport_height, self.editor.viewport_width);
+            } else {
+                self.editor
+                    .set_typewriter_view_offset(target_scroll as isize);
+            }
+            self.editor.typewriter_view_offset() != before
+        } else {
+            let scroll_changed = self.editor.scroll != target_scroll;
+            self.editor.scroll = target_scroll;
+            let end_offset = end_of_line_offset(&self.editor, buffer_line);
+            self.editor.cursor.offset = end_offset;
+            self.editor.cursor.preferred_col = self.editor.cursor.cell_col(&self.editor.buffer);
+            self.editor.update_cursor_block();
+            scroll_changed
+        };
         if scroll_changed {
             self.mark_scrolling();
         }
@@ -92,8 +137,9 @@ impl App {
             return;
         }
         if let Some(target) = self.section_jump_target_scroll.take() {
-            if self.editor.scroll != target {
-                self.editor.scroll = target;
+            let before = self.editor.typewriter_view_offset();
+            self.apply_section_scroll(target);
+            if self.editor.typewriter_view_offset() != before {
                 self.mark_scrolling();
                 self.needs_draw = true;
             }
@@ -339,6 +385,64 @@ mod tests {
     }
 
     #[test]
+    fn typewriter_section_preview_commit_and_cancel_keep_padding_invariant() {
+        let mut app = make_app();
+        app.editor.mode = Mode::Rendered;
+        app.editor.set_viewport_width(80);
+        app.editor.set_reflow(false);
+        app.editor.set_typewriter_mode(true);
+        let src = format!(
+            "# Top\n\n{}## Later\n\nbody\n",
+            "filler paragraph\n\n".repeat(20)
+        );
+        load(&mut app, &src);
+        app.editor.recenter_cursor(10, 80);
+        assert_eq!(app.editor.typewriter_top_padding, 5);
+        crate::editor::mouse_ops::scroll_by_mouse(&mut app.editor, 3, 80);
+        assert_eq!(app.editor.typewriter_top_padding, 2);
+        assert_eq!(app.editor.scroll, 0);
+        assert!(app.editor.typewriter_manual_scroll);
+
+        let entries = collect_heading_entries(&app.editor, 80);
+        let later = &entries[1];
+        app.open_section_picker(80);
+        app.arm_section_jump(later.target_scroll);
+        app.section_jump_pending_since =
+            Some(Instant::now() - SECTION_JUMP_DELAY - Duration::from_millis(5));
+        app.tick_section_jump();
+        assert!(
+            !(app.editor.scroll > 0 && app.editor.typewriter_top_padding > 0),
+            "preview leaves scroll={} padding={}",
+            app.editor.scroll,
+            app.editor.typewriter_top_padding
+        );
+        assert_eq!(
+            app.editor.visual_row_for_screen_row(0),
+            Some(later.target_scroll),
+            "previewed heading sits at the top of the viewport"
+        );
+
+        // Esc: restore the pre-open view exactly, including the wheel-burned padding.
+        app.cancel_section_jump(0, 2, true);
+        assert_eq!(app.editor.scroll, 0);
+        assert_eq!(
+            app.editor.typewriter_top_padding, 2,
+            "cancel restores pre-open padding"
+        );
+
+        // Enter: the keyboard jump recenters the cursor and clears free scroll.
+        app.commit_section_jump(later.buffer_line, later.target_scroll);
+        assert!(
+            !(app.editor.scroll > 0 && app.editor.typewriter_top_padding > 0),
+            "commit leaves scroll={} padding={}",
+            app.editor.scroll,
+            app.editor.typewriter_top_padding
+        );
+        assert_eq!(app.editor.cursor_screen_row(80), 5);
+        assert!(!app.editor.typewriter_manual_scroll);
+    }
+
+    #[test]
     fn commit_section_jump_moves_cursor_to_end_of_heading_line() {
         let mut app = make_app();
         load(&mut app, "# Heading one\n\nbody\n");
@@ -352,7 +456,7 @@ mod tests {
         let mut app = make_app();
         load(&mut app, "# Hi\n\nbody\n");
         app.editor.scroll = 7;
-        app.cancel_section_jump(2);
+        app.cancel_section_jump(2, 0, false);
         assert_eq!(app.editor.scroll, 2);
         assert!(app.section_jump_pending_since.is_none());
         assert!(app.section_jump_target_scroll.is_none());
@@ -363,7 +467,7 @@ mod tests {
         let mut app = make_app();
         app.arm_section_jump(10);
         assert!(app.section_jump_pending_since.is_some());
-        app.cancel_section_jump(0);
+        app.cancel_section_jump(0, 0, false);
         assert!(app.section_jump_pending_since.is_none());
         assert!(app.section_jump_target_scroll.is_none());
     }

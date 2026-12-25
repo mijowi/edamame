@@ -64,10 +64,15 @@ pub fn apply(
                 sync_cursor_to_scroll(state, viewport_height, viewport_width);
                 state.mode = Mode::Rendered;
                 state.visual_selection = None;
+                if state.typewriter_active() {
+                    state.recenter_cursor(viewport_height, viewport_width);
+                }
             }
         }
         Action::ExitToPreview => {
             state.mode = Mode::Preview;
+            state.typewriter_top_padding = 0;
+            state.typewriter_manual_scroll = false;
             state.selection = None;
             state.visual_selection = None;
         }
@@ -80,11 +85,12 @@ pub fn apply(
             if state.mode == Mode::Preview {
                 sync_cursor_to_scroll(state, viewport_height, viewport_width);
             }
+            let was_preview = state.mode == Mode::Preview;
             state.visual_selection = None;
             // Rendered and Raw scroll in different units (rendered lines vs. buffer lines), so the
             // same `scroll` value lands elsewhere in the document; anchor on the screen row
             // instead.  Preview has no editing cursor to anchor on.
-            let preserve_screen_row = if state.mode == Mode::Preview {
+            let preserve_screen_row = if was_preview {
                 None
             } else {
                 Some(state.cursor_screen_row(viewport_width))
@@ -107,6 +113,8 @@ pub fn apply(
                 state.set_scroll_for_cursor_screen_row(row, viewport_width);
                 // Deliberately no `ensure_cursor_visible`: it tries to fit the whole *block*, which
                 // clobbers this placement whenever the cursor's block overflows the viewport.
+            } else if was_preview && state.typewriter_active() {
+                state.recenter_cursor(viewport_height, viewport_width);
             }
         }
 
@@ -221,7 +229,11 @@ pub fn apply(
             state.selection = None;
             state.cursor.move_doc_start();
             state.update_cursor_block();
-            state.scroll_to_top();
+            if state.typewriter_active() {
+                state.recenter_cursor(viewport_height, viewport_width);
+            } else {
+                state.scroll_to_top();
+            }
         }
         Action::MoveDocEnd => {
             state.selection = None;
@@ -320,19 +332,45 @@ pub fn apply(
         }
 
         // ── Scrolling ─────────────────────────────────────────────
-        Action::ScrollUp => state.scroll_up(1),
+        Action::ScrollUp => {
+            if !state.typewriter_scroll_by(-1, viewport_height, viewport_width) {
+                state.scroll_up(1);
+            }
+        }
         Action::ScrollDown => {
-            state.scroll_down(1, viewport_height);
+            if !state.typewriter_scroll_by(1, viewport_height, viewport_width) {
+                state.scroll_down(1, viewport_height);
+            }
             state.clamp_cursor_to_viewport_top();
         }
-        Action::ScrollPageUp => state.scroll_up(viewport_height),
+        Action::ScrollPageUp => {
+            if !state.typewriter_scroll_by(
+                -(viewport_height as isize),
+                viewport_height,
+                viewport_width,
+            ) {
+                state.scroll_up(viewport_height);
+            }
+        }
         Action::ScrollPageDown => {
-            state.scroll_down(viewport_height, viewport_height);
+            if !state.typewriter_scroll_by(
+                viewport_height as isize,
+                viewport_height,
+                viewport_width,
+            ) {
+                state.scroll_down(viewport_height, viewport_height);
+            }
             state.clamp_cursor_to_viewport_top();
         }
-        Action::ScrollToTop => state.scroll_to_top(),
+        Action::ScrollToTop => {
+            if !state.typewriter_scroll_to_min(viewport_height, viewport_width) {
+                state.scroll_to_top();
+            }
+        }
         Action::ScrollToBottom => {
-            state.scroll_to_bottom(viewport_height, viewport_width);
+            if !state.typewriter_scroll_to_bottom(viewport_height, viewport_width) {
+                state.scroll_to_bottom(viewport_height, viewport_width);
+            }
         }
 
         // ── Editing ───────────────────────────────────────────────
@@ -341,6 +379,9 @@ pub fn apply(
                 // First keypress from Preview enters edit mode but does not insert.
                 sync_cursor_to_scroll(state, viewport_height, viewport_width);
                 state.mode = Mode::Rendered;
+                if state.typewriter_active() {
+                    state.recenter_cursor(viewport_height, viewport_width);
+                }
                 return false;
             }
             // `|` inside a table cell is escaped so it doesn't split the cell.
@@ -354,6 +395,9 @@ pub fn apply(
             if state.mode == Mode::Preview {
                 sync_cursor_to_scroll(state, viewport_height, viewport_width);
                 state.mode = Mode::Rendered;
+                if state.typewriter_active() {
+                    state.recenter_cursor(viewport_height, viewport_width);
+                }
                 return false;
             }
             // Tab dispatches by context: next table cell, else indent the list item, else spaces.
@@ -368,6 +412,9 @@ pub fn apply(
             if state.mode == Mode::Preview {
                 sync_cursor_to_scroll(state, viewport_height, viewport_width);
                 state.mode = Mode::Rendered;
+                if state.typewriter_active() {
+                    state.recenter_cursor(viewport_height, viewport_width);
+                }
                 return false;
             }
             // Enter inside a table steps down a row, appending one on the last data row.
@@ -711,6 +758,9 @@ fn enter_edit_if_preview(state: &mut EditorState, viewport_height: usize, viewpo
         sync_cursor_to_scroll(state, viewport_height, viewport_width);
         state.mode = Mode::Rendered;
         state.visual_selection = None;
+        if state.typewriter_active() {
+            state.recenter_cursor(viewport_height, viewport_width);
+        }
     }
 }
 
@@ -2196,6 +2246,101 @@ mod tests {
         assert_eq!(
             st.scroll, top,
             "the view must not jump back to the list's start"
+        );
+    }
+
+    // ── Typewriter scrolling regressions ──────────────────────────────────────
+
+    fn typewriter_lines(n: usize) -> EditorState {
+        let src: String = (0..n).map(|i| format!("line {i:02}\n")).collect();
+        let mut st = EditorState::new(Buffer::from_str(&src), theme());
+        st.mode = Mode::Rendered;
+        st.set_typewriter_mode(true);
+        st.viewport_width = VW;
+        st.update_cursor_block();
+        st.recenter_cursor(10, VW);
+        st
+    }
+
+    #[test]
+    fn entering_edit_after_free_scroll_and_preview_recenters() {
+        let mut st = typewriter_lines(30);
+        assert_eq!(st.typewriter_top_padding, 5);
+        crate::editor::mouse_ops::scroll_by_mouse(&mut st, 10, VW);
+        assert!(st.typewriter_manual_scroll);
+
+        apply(&mut st, Action::ExitToPreview, 10, VW);
+        apply(&mut st, Action::InsertChar('a'), 10, VW);
+        assert_eq!(st.mode, Mode::Rendered);
+        assert_eq!(st.cursor_screen_row(VW), 5, "editing re-centers");
+        assert!(!st.typewriter_manual_scroll);
+        assert_eq!(st.buffer.contents().split('\n').next(), Some("line 00"));
+    }
+
+    #[test]
+    fn entering_edit_action_after_free_scroll_and_preview_recenters() {
+        let mut st = typewriter_lines(30);
+        crate::editor::mouse_ops::scroll_by_mouse(&mut st, 10, VW);
+        apply(&mut st, Action::ExitToPreview, 10, VW);
+        apply(&mut st, Action::EnterEditMode, 10, VW);
+        assert_eq!(st.mode, Mode::Rendered);
+        assert_eq!(st.cursor_screen_row(VW), 5);
+        assert!(!st.typewriter_manual_scroll);
+    }
+
+    #[test]
+    fn keyboard_scroll_consumes_and_restores_typewriter_padding_smoothly() {
+        let mut st = typewriter_lines(30);
+        assert_eq!(st.typewriter_top_padding, 5);
+
+        apply(&mut st, Action::ScrollDown, 10, VW);
+        assert_eq!(st.typewriter_top_padding, 4, "one row, not the whole pad");
+        assert_eq!(st.scroll, 0);
+        assert_eq!(st.cursor_screen_row(VW), 4);
+
+        apply(&mut st, Action::ScrollUp, 10, VW);
+        assert_eq!(st.typewriter_top_padding, 5, "scroll up restores padding");
+        assert_eq!(st.cursor_screen_row(VW), 5);
+
+        crate::editor::mouse_ops::scroll_by_mouse(&mut st, 3, VW);
+        assert_eq!(st.typewriter_top_padding, 2);
+        apply(&mut st, Action::ScrollToTop, 10, VW);
+        assert_eq!(
+            st.typewriter_top_padding, 5,
+            "scroll-to-top returns to the centered top, not a zero-padding jump"
+        );
+    }
+
+    #[test]
+    fn toggle_raw_mode_preserves_screen_row_with_typewriter_top_padding() {
+        let src = "one two\nthree four\nfive six\n\nlast line\n";
+        let mut st = EditorState::new(Buffer::from_str(src), theme());
+        st.mode = Mode::Rendered;
+        st.set_viewport_width(VW);
+        st.sync_reflow_for_mode();
+        st.set_typewriter_mode(true);
+        st.cursor.offset = src.find("three").unwrap();
+        st.update_cursor_block();
+        // Keep the reflowed paragraph unrevealed so its rendered and raw rows differ.
+        st.cursor_block_entered_at = Some(std::time::Instant::now());
+        st.cursor_reveal_latched = false;
+        assert!(!st.cursor_block_revealed());
+        st.recenter_cursor(10, VW);
+        assert_eq!(st.cursor_screen_row(VW), 5);
+        assert!(st.typewriter_top_padding > 0);
+        // Free-scroll at the centered top so the manual viewport must survive the sync.
+        crate::editor::mouse_ops::scroll_by_mouse(&mut st, -1, VW);
+        assert!(st.typewriter_manual_scroll);
+        let row_before = st.cursor_screen_row(VW);
+
+        apply(&mut st, Action::ToggleRawMode, 10, VW);
+        assert_eq!(st.mode, Mode::Raw);
+        assert_eq!(st.cursor_screen_row(VW), row_before);
+        st.typewriter_sync(10, VW);
+        assert_eq!(
+            st.cursor_screen_row(VW),
+            row_before,
+            "per-frame sync must not move the cursor row after the toggle"
         );
     }
 }
