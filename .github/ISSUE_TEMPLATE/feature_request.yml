@@ -5,34 +5,25 @@ body:
   - type: markdown
     attributes:
       value: |
-        Please keep in mind that edamame has a narrow focus on editing Markdown.
+        Please keep in mind edamame has a narrow focus on editing Markdown.
 
         Please write this yourself. Fully AI-written issues may be closed without reply; see [AI Policy](https://github.com/mijowi/edamame/blob/main/CONTRIBUTING.md#ai-policy).
-
-  - type: textarea
-    id: problem
-    attributes:
-      label: What are you trying to do?
-      description: >
-        Please state what you are *trying to do*, not just what new feature would do it.
-
-        What was the task or friction that prompted this? What do you do today instead, and why is that unsatisfying?
-    validations:
-      required: true
 
   - type: textarea
     id: proposal
     attributes:
       label: What would you like edamame to do?
       description: >
-        If you have a specific design in mind — a key, a command, a setting — describe it. If another editor solves this, saying which one and how it behaves is very helpful.
+        Please state what you are *trying to do*, not just what new feature would do it.
+
+        If you have a specific feature design in mind, describe it. If another app does this, saying which one and how is helpful.
     validations:
-      required: false
+      required: true
 
   - type: checkboxes
     id: checks
     attributes:
       label: Checks
       options:
-        - label: I wrote this issue myself, or thoroughly edited it
+        - label: I, a human, wrote or thoroughly edited this issue myself.
           required: true
