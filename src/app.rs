@@ -367,6 +367,7 @@ fn configure_new_editor(
     editor.set_big_h1(config.editor.big_h1);
     editor.set_syntax_highlighting(config.editor.syntax_highlighting);
     editor.set_reflow(config.editor.reflow);
+    editor.set_typewriter_mode(config.editor.typewriter_mode);
     editor.set_math_preview(config.figures.math_preview);
     if !images_layout_on || !diagrams_layout_on {
         editor.refresh_parsed();

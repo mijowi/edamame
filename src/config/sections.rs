@@ -43,6 +43,10 @@ pub struct EditorConfig {
     /// a space and the paragraph wraps to the viewport as one flow.  A hard break (trailing two
     /// spaces or a backslash) still forces a row split.  On by default.
     pub reflow: bool,
+    /// Experimental typewriter mode: keep the editing cursor at the viewport's vertical middle,
+    /// including at the start and end of the document and on wrapped (including CJK) lines.
+    /// Mouse wheel / scrollbar scrolling remains free until the next cursor or editing action.
+    pub typewriter_mode: bool,
     /// Autosave after `autosave_idle_ms` of typing inactivity.  Never fires for a buffer with no
     /// file path.
     pub autosave_enabled: bool,
@@ -143,6 +147,7 @@ impl Default for EditorConfig {
             big_h1: false,
             syntax_highlighting: true,
             reflow: true,
+            typewriter_mode: false,
             autosave_enabled: false,
             autosave_idle_ms: AUTOSAVE_IDLE_MS_DEFAULT,
             diff_on_change: true,

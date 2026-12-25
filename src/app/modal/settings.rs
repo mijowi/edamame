@@ -17,7 +17,7 @@ use crate::config::Config;
 use crate::ui::settings_overlay::{
     LABEL_BIG_H1, LABEL_BLINK_CURSOR, LABEL_MATH_PREVIEW, LABEL_REFLOW, LABEL_SCROLL_SPEED,
     LABEL_SHOW_DIAGRAMS, LABEL_SHOW_IMAGES, LABEL_SHOW_REMOTE_IMAGES, LABEL_SYNTAX_HIGHLIGHTING,
-    LABEL_VIM_MODE, LABEL_VISUAL_LINE_NAV,
+    LABEL_TYPEWRITER_MODE, LABEL_VIM_MODE, LABEL_VISUAL_LINE_NAV,
 };
 use crate::ui::{ModalKind, SettingsResponse, SettingsState, SettingsView};
 
@@ -80,6 +80,10 @@ pub(crate) fn apply_live_update(label: &str, app: &mut App) {
             .set_wheel_step(app.config.editor.mouse_scroll_lines),
         LABEL_VISUAL_LINE_NAV => {
             app.editor.visual_line_nav = app.config.editor.visual_line_nav;
+        }
+        LABEL_TYPEWRITER_MODE => {
+            app.editor
+                .set_typewriter_mode(app.config.editor.typewriter_mode);
         }
         LABEL_VIM_MODE => {
             // Rebuild the live VimState so vim editing turns on/off without a restart.
@@ -167,6 +171,7 @@ mod tests {
         LABEL_SHOW_IMAGES,
         LABEL_SHOW_REMOTE_IMAGES,
         LABEL_SYNTAX_HIGHLIGHTING,
+        LABEL_TYPEWRITER_MODE,
         LABEL_VISUAL_LINE_NAV,
         LABEL_VIM_MODE,
     ];

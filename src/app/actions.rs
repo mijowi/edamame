@@ -192,7 +192,7 @@ pub(super) fn action_caps(action: &Action) -> ActionCaps {
         | ToggleDetails | ToggleAllDetails
         | EnterEditMode | ExitToPreview | ToggleRawMode | ToggleTableButtons | ToggleBigH1
         | ToggleLineNumbers | ToggleBlinkCursor | ToggleAutosave | ToggleVisualLineNav
-        | ToggleVimMode | ToggleLimitWidth | ToggleDiffOnChange
+        | ToggleVimMode | ToggleLimitWidth | ToggleDiffOnChange | ToggleTypewriter
         // The two bespoke command vocabularies, which each gate names explicitly: "is a diff
         // command" is a fact about one context, not a capability.
         | OpenSearch | SearchNext | SearchPrev | SearchExit | DiffNext | DiffPrev
@@ -570,6 +570,17 @@ impl App {
                 self.toggle_persisted_setting(
                     settings_overlay::LABEL_DIFF_ON_CHANGE,
                     self.config.editor.diff_on_change,
+                );
+                true
+            }
+            Action::ToggleTypewriter => {
+                self.config.editor.typewriter_mode = !self.config.editor.typewriter_mode;
+                self.editor
+                    .set_typewriter_mode(self.config.editor.typewriter_mode);
+                self.editor.recenter_cursor(doc_height, doc_width);
+                self.toggle_persisted_setting(
+                    settings_overlay::LABEL_TYPEWRITER_MODE,
+                    self.config.editor.typewriter_mode,
                 );
                 true
             }
@@ -1027,6 +1038,34 @@ impl App {
         doc_height: usize,
         doc_width: usize,
     ) -> bool {
+        // In an editing flow, keyboard scrolling must consume/restore typewriter padding and mark
+        // the viewport as freely scrolled, or the per-frame centering snaps it back.
+        if self.editor.typewriter_active() {
+            let handled = match action {
+                Action::ScrollUp => self.editor.typewriter_scroll_by(-1, doc_height, doc_width),
+                Action::ScrollDown => self.editor.typewriter_scroll_by(1, doc_height, doc_width),
+                Action::ScrollPageUp => self.editor.typewriter_scroll_by(
+                    -(doc_height.max(1) as isize),
+                    doc_height,
+                    doc_width,
+                ),
+                Action::ScrollPageDown => self.editor.typewriter_scroll_by(
+                    doc_height.max(1) as isize,
+                    doc_height,
+                    doc_width,
+                ),
+                Action::ScrollToTop => self.editor.typewriter_scroll_to_min(doc_height, doc_width),
+                Action::ScrollToBottom => self
+                    .editor
+                    .typewriter_scroll_to_bottom(doc_height, doc_width),
+                _ => return false,
+            };
+            if handled {
+                self.mark_scrolling();
+                self.needs_draw = true;
+            }
+            return handled;
+        }
         match action {
             Action::ScrollUp => {
                 if self.editor.scroll > 0 {
@@ -2584,5 +2623,17 @@ mod tests {
             Action::ToggleCheckbox,
             "outside every section"
         );
+    }
+
+    #[test]
+    fn toggle_typewriter_action_enables_and_centers_the_cursor() {
+        let _iso = crate::test_env::config_isolation();
+        let mut app = app_with_buffer("hello\n", 0);
+        app.editor.mode = crate::editor::Mode::Rendered;
+        app.dispatch_action(Action::ToggleTypewriter, 10, 20);
+        assert!(app.config.editor.typewriter_mode);
+        assert!(app.editor.typewriter_mode);
+        assert_eq!(app.editor.cursor_screen_row(20), 5);
+        assert_eq!(app.editor.buffer.contents(), "hello\n");
     }
 }

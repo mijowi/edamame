@@ -125,6 +125,7 @@ fn preview_safe_action(action: &Action) -> bool {
             | Action::ToggleVimMode
             | Action::ToggleLimitWidth
             | Action::ToggleDiffOnChange
+            | Action::ToggleTypewriter
             // A view-state flip over every section; needs no cursor.
             | Action::ToggleAllDetails
             // The remaining three open a prompt or picker that changes nothing until submitted;

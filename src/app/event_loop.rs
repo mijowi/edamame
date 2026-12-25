@@ -342,7 +342,10 @@ impl App {
             full_after_gutter,
             self.config.editor.max_width_enabled,
             self.config.editor.max_width_cols,
-            |w| self.editor.total_visual_rows_for_mode(w as usize),
+            |w| {
+                self.editor
+                    .scrollbar_total_rows(full_after_gutter.height as usize, w as usize)
+            },
         );
         let doc_width = doc_area.width as usize;
         DocDims {
@@ -361,6 +364,7 @@ impl App {
         self.last_doc_height = dims.doc_height;
         self.last_doc_width = dims.doc_width;
         self.editor.set_viewport_width(dims.doc_width);
+        self.editor.viewport_height = dims.doc_height;
         // `parsed` is one mode-independent spine, so a mode switch that changes whether paragraphs
         // reflow has to rebuild it.  A no-op when the reflow state already agrees with the mode.
         self.editor.sync_reflow_for_mode();
@@ -394,7 +398,7 @@ impl App {
         // with a stale gutter width; `needs_draw` re-measures next frame.
         if self.editor.sync_image_reveal() {
             self.editor
-                .ensure_cursor_visible(dims.doc_height, dims.doc_width);
+                .ensure_cursor_visible_after_reveal(dims.doc_height, dims.doc_width);
             self.needs_draw = true;
         }
         // A non-capturing navigate flow lets the buffer be edited freely, so the
@@ -426,6 +430,9 @@ impl App {
         } else {
             self.dispatch_visible_image_decodes(self.editor.scroll, dims.doc_height);
         }
+        // Keep the typewriter cursor centered across start-up, resize, reflow and reveal changes;
+        // pointer positioning and free scrolling are respected until the next cursor action or edit.
+        self.editor.typewriter_sync(dims.doc_height, dims.doc_width);
     }
 
     /// True when this iteration should call `terminal.draw`: state changed, the
@@ -2132,5 +2139,132 @@ mod tests {
             app.editor.cursor.offset, 0,
             "unguarded, the click moves the cursor"
         );
+    }
+
+    #[test]
+    fn typewriter_mouse_scroll_survives_prepare_viewport_until_edit() {
+        let mut app = app_with_buffer("hello\nworld\nmore\nlines\nhere\nthere\n", 0);
+        crate::app::test_utils::close_startup_modals(&mut app);
+        app.capabilities.mouse = true;
+        app.editor.mode = crate::editor::Mode::Rendered;
+        app.config.editor.typewriter_mode = true;
+        app.editor.set_typewriter_mode(true);
+        let dims = dims();
+        app.prepare_viewport(&dims);
+        assert_eq!(app.editor.typewriter_top_padding, 5);
+        assert_eq!(app.editor.cursor_screen_row(dims.doc_width), 5);
+
+        app.dispatch_mouse_event(mouse(MouseEventKind::ScrollDown, 2, 0), &dims);
+        let pad_after = app.editor.typewriter_top_padding;
+        assert!(pad_after < 5, "wheel scrolling moved the view freely");
+        app.prepare_viewport(&dims);
+        assert_eq!(
+            app.editor.typewriter_top_padding, pad_after,
+            "per-frame prepare must not snap a free scroll back"
+        );
+
+        app.dispatch_action(
+            crate::config::Action::MoveDown,
+            dims.doc_height,
+            dims.doc_width,
+        );
+        assert_eq!(
+            app.editor.cursor_screen_row(dims.doc_width),
+            5,
+            "editing resumes recentering"
+        );
+    }
+
+    fn check_chinese_mouse_selection(typewriter: bool) {
+        use crate::config::Action;
+        use crate::editor::Mode;
+        use crossterm::event::MouseButton::Left;
+
+        let source = "开头\n甲乙丙丁戊己\n庚辛壬癸\n结尾";
+        let _isolation = crate::test_env::config_isolation();
+        for mode in [Mode::Raw, Mode::Rendered] {
+            for (width, second_line_rows) in [(30, 1), (8, 2)] {
+                let mut app = app_with_buffer(source, 0);
+                crate::app::test_utils::close_startup_modals(&mut app);
+                app.capabilities.mouse = true;
+                app.editor.mode = mode;
+                app.editor.set_reflow(false);
+                app.editor.set_typewriter_mode(typewriter);
+                let mut dims = DocDims {
+                    doc_height: 10,
+                    doc_width: width,
+                    doc_area: Rect::new(3, 2, width as u16, 10),
+                };
+                app.prepare_viewport(&dims);
+                let offset = app.editor.typewriter_view_offset();
+                let second = dims.doc_area.y + 1 + if typewriter { 5 } else { 0 };
+                let third = second + second_line_rows;
+                app.dispatch_mouse_event(mouse(MouseEventKind::Down(Left), 5, second), &dims);
+                assert_eq!(app.editor.cursor.offset, 4, "{mode:?}, width {width}");
+                let after_down = app.editor.typewriter_view_offset();
+
+                app.dispatch_mouse_event(mouse(MouseEventKind::Drag(Left), 7, second), &dims);
+                app.prepare_viewport(&dims);
+                let after_first_drag = app.editor.typewriter_view_offset();
+                dims.doc_height = 12;
+                dims.doc_area.height = 12;
+                app.prepare_viewport(&dims);
+                let after_resize = app.editor.typewriter_view_offset();
+
+                app.dispatch_mouse_event(mouse(MouseEventKind::Drag(Left), 5, third), &dims);
+                app.prepare_viewport(&dims);
+                let after_second_drag = app.editor.typewriter_view_offset();
+                app.dispatch_mouse_event(mouse(MouseEventKind::Up(Left), 5, third), &dims);
+                let selection = app.editor.selection.unwrap();
+                assert_eq!(
+                    app.editor
+                        .buffer
+                        .rope()
+                        .slice(selection.anchor..selection.active)
+                        .to_string(),
+                    "乙丙丁戊己\n庚",
+                    "{mode:?}, width {width}"
+                );
+                assert_eq!(after_down, offset, "mouse-down");
+                assert_eq!(after_first_drag, offset, "first drag");
+                assert_eq!(after_resize, offset, "resize");
+                assert_eq!(after_second_drag, offset, "second drag");
+                assert_eq!(app.editor.buffer.contents(), source);
+                assert!(!app.editor.dirty);
+                app.dispatch_action(Action::DeleteCharBack, dims.doc_height, dims.doc_width);
+                assert_eq!(app.editor.buffer.contents(), "开头\n甲辛壬癸\n结尾");
+            }
+        }
+    }
+
+    #[test]
+    fn typewriter_mouse_selection_uses_the_displayed_chinese_rows() {
+        check_chinese_mouse_selection(true);
+    }
+
+    #[test]
+    fn normal_mouse_selection_uses_the_displayed_chinese_rows() {
+        check_chinese_mouse_selection(false);
+    }
+
+    #[test]
+    fn typewriter_delayed_image_reveal_respects_manual_scroll() {
+        let source = "前\n\n![alt](local.png)\n\na\nb\nc\nd\ne\nf\ng\nh\ni\nj\nk\n";
+        let mut app = app_with_buffer(source, source.find("alt").unwrap());
+        app.editor.mode = crate::editor::Mode::Rendered;
+        app.editor.set_typewriter_mode(true);
+        app.editor.cursor_block_entered_at = Some(Instant::now());
+        let dims = dims();
+        app.prepare_viewport(&dims);
+        assert!(app.editor.image_reveal.is_none());
+        app.editor
+            .typewriter_scroll_by(3, dims.doc_height, dims.doc_width);
+        let offset = app.editor.typewriter_view_offset();
+
+        app.editor.cursor_block_entered_at = None;
+        app.prepare_viewport(&dims);
+        assert!(app.editor.image_reveal.is_some(), "image source revealed");
+        assert_eq!(app.editor.typewriter_view_offset(), offset);
+        assert!(app.editor.typewriter_manual_scroll);
     }
 }
