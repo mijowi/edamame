@@ -20,12 +20,12 @@ pub fn palette() -> Palette {
         surface: chrome(bg, primary, 0.14),
         surface_elevated: chrome(bg, ink, 0.18),
 
-        primary: primary,
+        primary,
         secondary: rgb(0x805125),
         accent: rgb(0x994126),
         link: rgb(0x205f8f),
 
-        success: rgb(0x419100),
+        success: rgb(0x3d6614),
         warning: rgb(0x7a5500),
         error: rgb(0xad291a),
 
