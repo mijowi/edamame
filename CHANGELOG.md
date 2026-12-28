@@ -19,7 +19,7 @@ Contributors: see [docs/dev/releasing.md](docs/dev/releasing.md) for how these n
 ### Changed
 
 - In terminals that allow it, `Shift`+drag now selects text in edamame instead of using the terminal's own selection.
-- The daily update check now downloads the latest release's version number and its changelog entry from GitHub to see if a new version exists. We use this download count to roughly estimate how many people use edamame. Turning off **Check for updates** opts you out.
+- The daily update check now downloads the latest release's version number and changelog entry from GitHub to see if a new version exists. We use this GitHub download count to roughly estimate how many people use edamame. No information is sent other than your edamame version number. Turning off **Check for updates** opts you out. The manual update check sends nothing and does not add to the usage count.
 
 ### Fixed
 
