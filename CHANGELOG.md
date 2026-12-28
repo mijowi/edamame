@@ -32,6 +32,10 @@ Contributors: see [docs/dev/releasing.md](docs/dev/releasing.md) for how these n
 - Dragging a selection onto an image now includes the image.
 - In Preview, a selection stays on its text when a section above it expands or collapses, or an image above it loads.
 
+### Security
+
+- Updated HTML export's sanitizer to fix a flaw in how it handled links in crafted MathML, and to stop crafted tables in a document's raw HTML from making export very slow.+- Updated HTML export's sanitizer to fix a flaw in how it handled links in crafted MathML, and to stop crafted tables in a document's raw HTML from making export very slow.
+
 ## [0.1.9] - 2026-12-05
 
 ### Added
