@@ -10,7 +10,7 @@ Contributors: see [docs/dev/releasing.md](docs/dev/releasing.md) for how these n
 
 ### Added
 
-- edamame can follow your terminal's light or dark mode. Set **Appearance** to **Auto** in the theme picker and choose a theme for each. It works in terminals that report their color scheme, such as Ghostty, kitty, and foot, and updates when edamame starts or you return from an external editor.
+- edamame can follow your terminal's light or dark mode. Set **Appearance** to **Auto** in the theme picker and choose a theme for each. It works in terminals that report their color scheme, such as Ghostty, kitty, and foot, and in most others by checking how light the background is. The color scheme is checked when edamame starts.
 - You can choose separate light and dark themes in `config.toml` with `theme = "light:GitHub Light,dark:Nord"`.
 - New theme: Edamame Light, the light version of the default theme.
 - `Shift-PageUp` / `Shift-PageDown` extend the selection by a page.

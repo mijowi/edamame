@@ -16,7 +16,7 @@ edamame ships 28 themes and lets you write your own.
 
 Set **Appearance** to **Auto** to have edamame use a light theme when your terminal is light and a dark theme when it's dark. The picker then shows both themes: `Tab` (or a click) moves between them, and the list chooses a theme for the selected one. They don't have to be a matching pair. `Enter` saves both.
 
-edamame checks when it starts and when you return from an external editor, so if the terminal changes in between, the theme changes the next time you do either. This needs [a terminal that reports its color scheme](terminal-compatibility.md#light-and-dark).
+edamame checks when it starts and when you return from an external editor, so if the terminal changes in between, the theme changes the next time you do either. This needs [a terminal that reports its color scheme or background color](terminal-compatibility.md#light-and-dark).
 
 ## Built-in themes
 

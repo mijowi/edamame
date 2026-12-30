@@ -291,7 +291,8 @@ src/
 
   terminal.rs / terminal/
     capabilities.rs # Capabilities, ColorDepth, ImageProtocol; env-only color detect
-    color_scheme.rs # is the terminal dark or light: the CSI ? 996 n query and its reply
+    color_scheme.rs # is the terminal dark or light: the CSI ? 996 n query, the OSC 11
+                    #   background-color fallback, and their replies
     setup.rs        # setup / restore / re_enter / enable_mouse / set_pointer_shape
 
   ui.rs / ui/
