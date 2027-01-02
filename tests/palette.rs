@@ -183,6 +183,7 @@ impl SettingsStateExt for SettingsState {
             "Autosave",
             "Big H1 headings",
             "Reflow paragraphs",
+            "Typewriter mode",
             "Blink cursor",
             "Check for updates",
             "Daily tips",
@@ -279,4 +280,48 @@ fn keybinds_overlay_rebind_round_trips_through_save() {
 
     let reloaded: KeyBindingOverrides = toml::from_str(&raw).unwrap();
     assert_eq!(reloaded.0.get("Save").map(String::as_str), Some("f9"));
+}
+
+#[test]
+fn typewriter_palette_action_is_discoverable_and_unbound() {
+    let map = keymap();
+    let palette = build_palette_list(&map, false);
+    let entry = palette
+        .items()
+        .iter()
+        .find(|entry| entry.action == Action::ToggleTypewriter)
+        .expect("typewriter action is in the palette");
+    assert_eq!(entry.label, "Toggle typewriter mode");
+    assert!(entry.chord.is_none());
+    assert!(map.first_key_for(&Action::ToggleTypewriter).is_none());
+}
+
+#[test]
+fn settings_overlay_toggles_typewriter_mode() {
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    use edamame::config::Config;
+    use edamame::ui::SettingsResponse;
+
+    let mut state = SettingsState::new();
+    let mut config = Config::default();
+    for _ in 0..1000 {
+        if state.focused_row_label_eq("Typewriter mode") {
+            break;
+        }
+        let resp = state.handle_key(
+            &KeyEvent::new(KeyCode::Down, KeyModifiers::NONE),
+            &mut config,
+        );
+        assert!(matches!(resp, SettingsResponse::Continue));
+    }
+    assert!(
+        state.focused_row_label_eq("Typewriter mode"),
+        "Typewriter mode setting not found after 1000 navigation steps"
+    );
+    let resp = state.handle_key(
+        &KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+        &mut config,
+    );
+    assert_eq!(resp, SettingsResponse::FieldChanged("Typewriter mode"));
+    assert!(config.editor.typewriter_mode);
 }

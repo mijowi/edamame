@@ -310,7 +310,7 @@ pub(crate) fn paint_search_overlays(
     let width = area.width as usize;
     let (mut line_idx, mut first_sub_row) =
         editor.rendered_line_at_visual_row(editor.scroll, width.max(1));
-    let mut vis_y: u16 = 0;
+    let mut vis_y: u16 = editor.typewriter_padding() as u16;
     while vis_y < area.height {
         if line_idx >= editor.parsed.lines.len() {
             break;
@@ -387,7 +387,7 @@ pub(crate) fn paint_substitute_preview_overlays(
     let width = area.width as usize;
     let (mut line_idx, mut first_sub_row) =
         editor.rendered_line_at_visual_row(editor.scroll, width.max(1));
-    let mut vis_y: u16 = 0;
+    let mut vis_y: u16 = editor.typewriter_padding() as u16;
     while vis_y < area.height {
         if line_idx >= editor.parsed.lines.len() {
             break;
@@ -456,7 +456,7 @@ pub(crate) fn paint_yank_flash(editor: &EditorState, buf: &mut TuiBuf, area: Rec
     let width = area.width as usize;
     let (mut line_idx, mut first_sub_row) =
         editor.rendered_line_at_visual_row(editor.scroll, width.max(1));
-    let mut vis_y: u16 = 0;
+    let mut vis_y: u16 = editor.typewriter_padding() as u16;
     while vis_y < area.height {
         if line_idx >= editor.parsed.lines.len() {
             break;

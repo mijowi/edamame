@@ -119,9 +119,268 @@ impl EditorState {
         }
     }
 
+    /// Top padding actually painted for the current viewport height.  The logical padding is
+    /// kept intact so a transiently short resize does not discard the reader's free scroll and
+    /// restoring the window restores the view; within a short viewport it is clamped to leave
+    /// at least one content row visible.
+    pub fn typewriter_padding(&self) -> usize {
+        if self.typewriter_top_padding == 0 {
+            0
+        } else if self.viewport_height == 0 {
+            self.typewriter_top_padding
+        } else {
+            self.typewriter_top_padding
+                .min(self.viewport_height.saturating_sub(1))
+        }
+    }
+
+    /// Signed vertical view offset: positive scrolls the document up, negative is virtual top
+    /// padding above document row 0.  Screen row of document visual row `v` is `v - offset`.
+    pub fn typewriter_view_offset(&self) -> isize {
+        self.scroll as isize - self.typewriter_top_padding as isize
+    }
+
+    pub(crate) fn set_typewriter_view_offset(&mut self, offset: isize) {
+        if offset >= 0 {
+            self.scroll = offset as usize;
+            self.typewriter_top_padding = 0;
+        } else {
+            self.scroll = 0;
+            self.typewriter_top_padding = (-offset) as usize;
+        }
+    }
+
+    /// The view offset at which the cursor sits at the viewport's vertical middle.
+    fn typewriter_center_offset(&self, viewport_height: usize, viewport_width: usize) -> isize {
+        if !self.typewriter_active() {
+            return 0;
+        }
+        let target = (viewport_height / 2) as isize;
+        let cursor_row = self.cursor_visual_row(viewport_width.max(1)) as isize;
+        (cursor_row - target).min(0)
+    }
+
+    /// Blank rows the centered view keeps above document row 0 (the scrollbar's virtual top
+    /// band).  Zero once the cursor is at or below the middle row.
+    pub fn typewriter_center_padding(
+        &self,
+        viewport_height: usize,
+        viewport_width: usize,
+    ) -> usize {
+        (-self.typewriter_center_offset(viewport_height, viewport_width)).max(0) as usize
+    }
+
+    /// Total rows the typewriter view scrolls over, including the virtual top padding band.
+    pub fn typewriter_scrollbar_total(
+        &self,
+        viewport_height: usize,
+        viewport_width: usize,
+    ) -> usize {
+        // The view can scroll from the centered top through the last document row at the
+        // top of the viewport. Include both virtual bands in the same fixed coordinate
+        // space as typewriter_scrollbar_position, independent of cursor location.
+        let top_pad = viewport_height / 2;
+        let bottom_pad = viewport_height.saturating_sub(1);
+        self.total_visual_rows_for_mode(viewport_width)
+            .saturating_add(top_pad)
+            .saturating_add(bottom_pad)
+    }
+
+    /// Total rows used by the scrollbar track for a viewport, accounting for typewriter's
+    /// virtual padding when active.
+    pub fn scrollbar_total_rows(&self, viewport_height: usize, viewport_width: usize) -> usize {
+        if self.typewriter_active() {
+            self.typewriter_scrollbar_total(viewport_height, viewport_width)
+        } else {
+            self.total_visual_rows_for_mode(viewport_width)
+        }
+    }
+
+    /// Scrollbar position matching [`Self::typewriter_view_offset`] in that virtual coordinate
+    /// space, so consuming padding moves the thumb exactly as it moves the view.
+    pub fn typewriter_scrollbar_position(
+        &self,
+        viewport_height: usize,
+        _viewport_width: usize,
+    ) -> usize {
+        let target = (viewport_height / 2) as isize;
+        (target + self.typewriter_view_offset()).max(0) as usize
+    }
+
+    /// Move a freely scrolling typewriter view by `delta` rows, consuming/restoring the virtual
+    /// top padding before scrolling the document.  Clamped so wheel/keyboard up stops at the
+    /// centered top and down at the last visual row.  Returns `false` when typewriter is off.
+    pub fn typewriter_scroll_by(
+        &mut self,
+        delta: isize,
+        viewport_height: usize,
+        viewport_width: usize,
+    ) -> bool {
+        if !self.typewriter_active() {
+            return false;
+        }
+        let height = if viewport_height > 0 {
+            viewport_height
+        } else {
+            self.viewport_height
+        };
+        if height > 0 {
+            self.viewport_height = height;
+        }
+        let total = self.total_visual_rows_for_mode(viewport_width.max(1));
+        let max = total.saturating_sub(1) as isize;
+        let center = self.typewriter_center_offset(height, viewport_width.max(1));
+        let current = self.typewriter_view_offset();
+        // If the view already sits above the cursor's centered position (e.g. clicking a row
+        // below center while parked at the top), clamping to `center` would reverse an upward
+        // scroll.  Allow free movement within the physical padding band instead.
+        let min = if current < center {
+            -((height.saturating_sub(1)) as isize)
+        } else {
+            center
+        };
+        let offset = (current + delta).clamp(min.min(center), max.max(min));
+        self.set_typewriter_view_offset(offset);
+        self.typewriter_manual_scroll = true;
+        true
+    }
+
+    /// Scroll freely to the topmost reachable view (the centered top near the document start).
+    pub fn typewriter_scroll_to_min(
+        &mut self,
+        viewport_height: usize,
+        viewport_width: usize,
+    ) -> bool {
+        if !self.typewriter_active() {
+            return false;
+        }
+        let height = if viewport_height > 0 {
+            viewport_height
+        } else {
+            self.viewport_height
+        };
+        if height > 0 {
+            self.viewport_height = height;
+        }
+        let min = self.typewriter_center_offset(height, viewport_width.max(1));
+        self.set_typewriter_view_offset(min);
+        self.typewriter_manual_scroll = true;
+        true
+    }
+
+    /// Scroll freely to the bottom of the document, retaining any top padding that fits.
+    pub fn typewriter_scroll_to_bottom(
+        &mut self,
+        viewport_height: usize,
+        viewport_width: usize,
+    ) -> bool {
+        if !self.typewriter_active() {
+            return false;
+        }
+        let height = if viewport_height > 0 {
+            viewport_height
+        } else {
+            self.viewport_height
+        };
+        if height > 0 {
+            self.viewport_height = height;
+        }
+        let width = viewport_width.max(1);
+        let total = self.total_visual_rows_for_mode(width);
+        let min = self.typewriter_center_offset(height, width);
+        let max = (total.saturating_sub(1) as isize).max(min);
+        let target = total as isize - height as isize;
+        self.set_typewriter_view_offset(target.clamp(min, max));
+        self.typewriter_manual_scroll = true;
+        true
+    }
+
+    /// Enable or disable typewriter mode.  Turning it off clears the virtual padding at once;
+    /// turning it on arms recentering for the next frame or editing action.
+    pub fn set_typewriter_mode(&mut self, on: bool) {
+        self.typewriter_mode = on;
+        self.typewriter_manual_scroll = false;
+        if !on {
+            self.typewriter_top_padding = 0;
+        }
+    }
+
+    /// True when typewriter mode applies to the current presentation (editing modes only).
+    pub fn typewriter_active(&self) -> bool {
+        self.typewriter_mode && matches!(self.mode, Mode::Rendered | Mode::Raw)
+    }
+
+    /// Park the cursor at the viewport's vertical middle, as close as the document allows.
+    /// Near the start of the document the shortfall becomes virtual top padding instead of
+    /// pinning the cursor to row 0, and near the end the rows below stay blank.
+    pub fn recenter_cursor(&mut self, viewport_height: usize, viewport_width: usize) {
+        if !self.typewriter_active() || viewport_height == 0 || viewport_width == 0 {
+            return;
+        }
+        self.viewport_height = viewport_height;
+        let target = viewport_height / 2;
+        let cursor_row = self.cursor_visual_row(viewport_width);
+        if cursor_row < target {
+            self.scroll = 0;
+            self.typewriter_top_padding = target - cursor_row;
+        } else {
+            self.typewriter_top_padding = 0;
+            self.scroll = cursor_row - target;
+        }
+        self.typewriter_manual_scroll = false;
+    }
+
+    /// Map a document-area screen row (including typewriter top padding) to a visual row in
+    /// the active mode's coordinate space.  `None` when the row is in the virtual blank band.
+    pub fn visual_row_for_screen_row(&self, screen_row: usize) -> Option<usize> {
+        Some(self.scroll.saturating_add(self.doc_screen_row(screen_row)?))
+    }
+
+    /// A document-area screen row with the virtual typewriter top padding removed; `None` when
+    /// the row lies in that blank band.
+    pub fn doc_screen_row(&self, screen_row: usize) -> Option<usize> {
+        screen_row.checked_sub(self.typewriter_padding())
+    }
+
+    /// Mark an explicit/pointer scroll as free: it must not be snapped back by the per-frame
+    /// typewriter centering until a cursor or editing action runs.
+    pub fn typewriter_free_scroll(&mut self) {
+        if self.typewriter_active() {
+            self.typewriter_manual_scroll = true;
+        }
+    }
+
+    /// Reconcile typewriter padding/centering once per frame: keeps the cursor centered across
+    /// reflow, reveal and resize changes, while leaving a freely mouse-scrolled view alone until
+    /// the next cursor/editing action.
+    pub fn typewriter_sync(&mut self, viewport_height: usize, viewport_width: usize) {
+        if viewport_height > 0 {
+            self.viewport_height = viewport_height;
+        }
+        if !self.typewriter_active() {
+            self.typewriter_top_padding = 0;
+            return;
+        }
+        if self.typewriter_manual_scroll {
+            return;
+        }
+        self.recenter_cursor(viewport_height, viewport_width);
+    }
+
+    /// Reconcile a timer-driven layout change while honoring pointer positioning or free scroll.
+    pub(crate) fn ensure_cursor_visible_after_reveal(&mut self, height: usize, width: usize) {
+        if !self.typewriter_active() || !self.typewriter_manual_scroll {
+            self.ensure_cursor_visible(height, width);
+        }
+    }
+
     /// Ensure the cursor is visible within the viewport.
     pub fn ensure_cursor_visible(&mut self, viewport_height: usize, viewport_width: usize) {
         if viewport_height == 0 {
+            return;
+        }
+        if self.typewriter_active() {
+            self.recenter_cursor(viewport_height, viewport_width);
             return;
         }
 
@@ -279,5 +538,223 @@ impl EditorState {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::Theme;
+    use crate::document::Buffer;
+
+    fn theme() -> &'static Theme {
+        Box::leak(Box::new(Theme::default()))
+    }
+
+    #[test]
+    fn typewriter_centers_cursor_at_empty_document_start() {
+        let mut state = EditorState::new(Buffer::from_str(""), theme());
+        state.mode = Mode::Rendered;
+        state.set_typewriter_mode(true);
+        state.recenter_cursor(10, 20);
+        assert_eq!(state.cursor_screen_row(20), 5);
+        assert_eq!(state.buffer.contents(), "");
+    }
+
+    #[test]
+    fn typewriter_mouse_wheel_scrolls_freely_until_editing_resumes() {
+        let mut state = EditorState::new(
+            Buffer::from_str("hello\nworld\nmore\nlines\nhere\nthere\n"),
+            theme(),
+        );
+        state.mode = Mode::Rendered;
+        state.set_typewriter_mode(true);
+        state.set_viewport_width(20);
+        state.recenter_cursor(10, 20);
+        assert_eq!(state.typewriter_top_padding, 5);
+
+        crate::editor::mouse_ops::scroll_by_mouse(&mut state, 3, 20);
+        assert_eq!(
+            state.typewriter_top_padding, 2,
+            "wheel consumes top padding first"
+        );
+        assert_eq!(state.scroll, 0);
+        assert!(state.typewriter_manual_scroll);
+
+        crate::editor::mouse_ops::scroll_by_mouse(&mut state, 4, 20);
+        assert_eq!(state.typewriter_top_padding, 0);
+        assert_eq!(state.scroll, 2);
+
+        state.ensure_cursor_visible(10, 20);
+        assert_eq!(state.typewriter_top_padding, 5, "editing re-centers");
+        assert_eq!(state.scroll, 0);
+        assert!(!state.typewriter_manual_scroll);
+    }
+
+    #[test]
+    fn typewriter_click_maps_through_top_padding() {
+        let mut state = EditorState::new(Buffer::from_str("hello\n"), theme());
+        state.mode = Mode::Rendered;
+        state.set_typewriter_mode(true);
+        state.set_viewport_width(20);
+        state.recenter_cursor(10, 20);
+        let mut drag = None;
+        crate::editor::mouse_ops::apply(
+            &mut state,
+            crate::input::MouseAction::Click {
+                col: 0,
+                row: 5,
+                modifiers: crossterm::event::KeyModifiers::NONE,
+            },
+            &mut drag,
+            &[],
+            10,
+            20,
+        );
+        assert_eq!(state.cursor.offset, 0);
+    }
+
+    #[test]
+    fn typewriter_move_doc_start_recenters_with_top_padding() {
+        let src = (0..20).map(|i| format!("line {i}\n")).collect::<String>();
+        let mut state = EditorState::new(Buffer::from_str(&src), theme());
+        state.mode = Mode::Rendered;
+        state.set_typewriter_mode(true);
+        state.set_viewport_width(20);
+        state.cursor.offset = state.buffer.line_to_char(10);
+        state.update_cursor_block();
+        state.recenter_cursor(10, 20);
+        assert_eq!(state.typewriter_top_padding, 0);
+
+        crate::editor::edit_ops::apply(&mut state, crate::config::Action::MoveDocStart, 10, 20);
+        assert_eq!(state.cursor_screen_row(20), 5);
+        assert_eq!(state.typewriter_top_padding, 5);
+    }
+
+    #[test]
+    fn typewriter_centers_cursor_at_document_end() {
+        let src = "\n".repeat(40);
+        let mut state = EditorState::new(Buffer::from_str(&src), theme());
+        state.mode = Mode::Rendered;
+        state.set_typewriter_mode(true);
+        state.cursor.move_doc_end(&state.buffer);
+        state.update_cursor_block();
+        state.recenter_cursor(10, 20);
+        assert_eq!(state.cursor_screen_row(20), 5);
+        assert_eq!(state.typewriter_top_padding, 0);
+        assert!(state.scroll > 0);
+    }
+
+    #[test]
+    fn typewriter_end_shows_last_row_of_short_document() {
+        for mode in [Mode::Raw, Mode::Rendered] {
+            let mut state = EditorState::new(Buffer::from_str("a\nb\nc\nd\ne\nf\ng\nh"), theme());
+            state.mode = mode;
+            state.set_typewriter_mode(true);
+            state.recenter_cursor(10, 20);
+            assert_eq!(state.total_visual_rows_for_mode(20), 8);
+            assert_eq!(state.typewriter_view_offset(), -5);
+
+            crate::editor::edit_ops::apply(
+                &mut state,
+                crate::config::Action::ScrollToBottom,
+                10,
+                20,
+            );
+            assert_eq!(state.visual_row_for_screen_row(9), Some(7), "{mode:?}");
+            assert_eq!(state.cursor.offset, 0);
+        }
+    }
+
+    fn long_doc(lines: usize) -> EditorState {
+        let src = (0..lines)
+            .map(|i| format!("line {i:02}\n"))
+            .collect::<String>();
+        let mut state = EditorState::new(Buffer::from_str(&src), theme());
+        state.mode = Mode::Rendered;
+        state.set_typewriter_mode(true);
+        state.set_viewport_width(20);
+        state.update_cursor_block();
+        state.recenter_cursor(10, 20);
+        state
+    }
+
+    #[test]
+    fn typewriter_wheel_up_restores_top_padding() {
+        let mut state = long_doc(30);
+        assert_eq!(state.typewriter_top_padding, 5);
+
+        crate::editor::mouse_ops::scroll_by_mouse(&mut state, 3, 20);
+        assert_eq!(state.typewriter_top_padding, 2);
+        assert_eq!(state.scroll, 0);
+
+        crate::editor::mouse_ops::scroll_by_mouse(&mut state, -3, 20);
+        assert_eq!(state.typewriter_top_padding, 5, "wheel up restores padding");
+        assert_eq!(state.scroll, 0);
+        assert_eq!(state.cursor_screen_row(20), 5);
+        assert!(state.typewriter_manual_scroll);
+
+        crate::editor::mouse_ops::scroll_by_mouse(&mut state, -2, 20);
+        assert_eq!(
+            state.typewriter_top_padding, 5,
+            "wheel up clamps at the centered top"
+        );
+    }
+
+    #[test]
+    fn typewriter_free_scroll_padding_clamps_for_small_viewport_and_restores() {
+        let src = (0..60)
+            .map(|i| format!("line {i:02}\n"))
+            .collect::<String>();
+        let mut state = EditorState::new(Buffer::from_str(&src), theme());
+        state.mode = Mode::Rendered;
+        state.set_typewriter_mode(true);
+        state.set_viewport_width(20);
+        state.update_cursor_block();
+        state.recenter_cursor(18, 20);
+        assert_eq!(state.typewriter_top_padding, 9);
+
+        crate::editor::mouse_ops::scroll_by_mouse(&mut state, 3, 20);
+        assert_eq!(state.typewriter_top_padding, 6);
+        state.typewriter_sync(4, 20);
+        assert!(
+            state.cursor_screen_row(20) < 4,
+            "small resize must keep the cursor/content visible, got {}",
+            state.cursor_screen_row(20)
+        );
+        assert_eq!(state.doc_screen_row(3), Some(0));
+
+        state.typewriter_sync(18, 20);
+        assert_eq!(state.cursor_screen_row(20), 6);
+        assert_eq!(state.typewriter_top_padding, 6);
+    }
+
+    #[test]
+    fn typewriter_scrollbar_absolute_maps_through_virtual_padding() {
+        let src = (0..40)
+            .map(|i| format!("line {i:02}\n"))
+            .collect::<String>();
+        let mut state = EditorState::new(Buffer::from_str(&src), theme());
+        state.mode = Mode::Raw;
+        state.set_typewriter_mode(true);
+        state.set_viewport_width(20);
+        state.update_cursor_block();
+        state.recenter_cursor(10, 20);
+        assert_eq!(state.typewriter_top_padding, 5);
+        // The 10-row viewport over the document plus 5 virtual top rows scrolls over total-10+5.
+        crate::editor::mouse_ops::set_scroll_absolute(&mut state, 0, 20, 10);
+        assert_eq!(state.typewriter_top_padding, 5);
+        assert_eq!(state.cursor_screen_row(20), 5);
+        crate::editor::mouse_ops::set_scroll_absolute(&mut state, 2, 20, 10);
+        assert_eq!(state.typewriter_top_padding, 3);
+        assert_eq!(state.scroll, 0);
+        crate::editor::mouse_ops::set_scroll_absolute(&mut state, 10, 20, 10);
+        assert_eq!(state.typewriter_top_padding, 0);
+        assert_eq!(state.scroll, 5);
+        let total = state.total_visual_rows_for_mode(20);
+        let max_scroll = total.saturating_sub(10);
+        crate::editor::mouse_ops::set_scroll_absolute(&mut state, max_scroll + 5, 20, 10);
+        assert_eq!(state.scroll, max_scroll);
+        assert_eq!(state.typewriter_top_padding, 0);
     }
 }

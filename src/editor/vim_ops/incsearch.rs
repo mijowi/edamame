@@ -22,6 +22,10 @@ pub struct IncsearchSession {
     prior: Option<SearchState>,
     saved_cursor: usize,
     saved_scroll: usize,
+    /// Typewriter view snapshot: free-scroll padding and the manual-scroll flag, restored with
+    /// the view on every abort/matchless keystroke.
+    saved_padding: usize,
+    saved_manual_scroll: bool,
     /// The `<details>` choices at session start: a parked match opens its section, which the
     /// next keystroke and the session end close again.
     saved_details: DetailsState,
@@ -44,26 +48,40 @@ pub fn update_incsearch(
             prior: editor.search.take(),
             saved_cursor: editor.cursor.offset,
             saved_scroll: editor.scroll,
+            saved_padding: editor.typewriter_top_padding,
+            saved_manual_scroll: editor.typewriter_manual_scroll,
             saved_details: editor.details.clone(),
         });
     }
-    let (saved_cursor, saved_scroll) = {
+    let (saved_cursor, saved_scroll, saved_padding, saved_manual_scroll) = {
         let s = session.as_ref().expect("session ensured above");
         // Undo the last keystroke's parked match before placing this one's.
         editor.restore_details(&s.saved_details);
-        (s.saved_cursor, s.saved_scroll)
+        (
+            s.saved_cursor,
+            s.saved_scroll,
+            s.saved_padding,
+            s.saved_manual_scroll,
+        )
+    };
+    let restore = |editor: &mut EditorState| {
+        editor.restore_view(saved_cursor, Some(saved_scroll));
+        // Typewriter free-scroll state lives in padding + manual flag as well as scroll; put
+        // them back so an abort lands on the exact pre-prompt view.
+        editor.typewriter_top_padding = saved_padding;
+        editor.typewriter_manual_scroll = saved_manual_scroll;
     };
     // A half-typed escape (`/a\`) lands here too: no flash, since the user is still
     // typing — the error is reported on submit.
     let Ok(mut state) = SearchState::new(input.to_owned(), None) else {
         editor.search = None;
-        editor.restore_view(saved_cursor, Some(saved_scroll));
+        restore(editor);
         return;
     };
     state.ensure_fresh(&editor.buffer.contents(), editor.buffer.version());
     if state.matches.is_empty() {
         editor.search = None;
-        editor.restore_view(saved_cursor, Some(saved_scroll));
+        restore(editor);
         return;
     }
     let cursor_byte = editor
@@ -73,7 +91,13 @@ pub fn update_incsearch(
     state.focus_relative_to(cursor_byte, forward);
     editor.search = Some(state);
     editor.sync_cursor_to_search_focus();
-    editor.scroll_cursor_comfortably_into_view(viewport_height, viewport_width);
+    // Match the non-incsearch search jump: in typewriter mode the keyboard jump recenters the
+    // cursor and clears free scroll, so scroll and top padding can never both stay positive.
+    if editor.typewriter_active() {
+        editor.recenter_cursor(viewport_height, viewport_width);
+    } else {
+        editor.scroll_cursor_comfortably_into_view(viewport_height, viewport_width);
+    }
 }
 
 /// Restore the prior hlsearch session and the pre-prompt cursor and scroll; `true` when a
@@ -85,6 +109,8 @@ pub fn end_incsearch(editor: &mut EditorState, session: &mut Option<IncsearchSes
     editor.search = s.prior;
     editor.restore_details(&s.saved_details);
     editor.restore_view(s.saved_cursor, Some(s.saved_scroll));
+    editor.typewriter_top_padding = s.saved_padding;
+    editor.typewriter_manual_scroll = s.saved_manual_scroll;
     true
 }
 
@@ -149,6 +175,49 @@ mod tests {
         assert!(session.is_some(), "the session survives for later keys");
         update_incsearch(&mut st, &mut session, "bar", true, 24, 80);
         assert!(st.search.is_some());
+    }
+
+    #[test]
+    fn typewriter_incsearch_after_free_scroll_canonicalizes_and_restores_padding() {
+        let src = (0..30)
+            .map(|i| format!("line {i:02}\n"))
+            .collect::<String>();
+        let mut st = editor(&src);
+        st.mode = crate::editor::Mode::Rendered;
+        st.set_viewport_width(20);
+        st.set_reflow(false);
+        st.set_typewriter_mode(true);
+        st.recenter_cursor(10, 20);
+        assert_eq!(st.typewriter_top_padding, 5);
+        // Manual wheel consumes part of the top padding: padding 2, scroll 0, free-scroll set.
+        crate::editor::mouse_ops::scroll_by_mouse(&mut st, 3, 20);
+        assert_eq!(st.typewriter_top_padding, 2);
+        assert_eq!(st.scroll, 0);
+        assert!(st.typewriter_manual_scroll);
+
+        let mut session = None;
+        update_incsearch(&mut st, &mut session, "line 20", true, 10, 20);
+        assert!(
+            !(st.scroll > 0 && st.typewriter_top_padding > 0),
+            "search jump must not leave scroll={} and padding={} both positive",
+            st.scroll,
+            st.typewriter_top_padding
+        );
+        assert_eq!(
+            st.cursor_screen_row(20),
+            5,
+            "keyboard search jump recenters the typewriter cursor"
+        );
+        assert!(
+            !st.typewriter_manual_scroll,
+            "search jump clears the free-scroll state like the non-incsearch search path"
+        );
+
+        // Esc/Enter restores the pre-prompt view, including the padding the wheel left.
+        assert!(end_incsearch(&mut st, &mut session));
+        assert_eq!(st.scroll, 0);
+        assert_eq!(st.typewriter_top_padding, 2, "pre-prompt padding restored");
+        assert_eq!(st.cursor.offset, 0);
     }
 
     #[test]

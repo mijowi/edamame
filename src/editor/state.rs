@@ -192,6 +192,20 @@ pub struct EditorState {
     pub kill_ring: String,
     /// Scroll offset in visual rows for the active mode.
     pub scroll: usize,
+    /// Experimental typewriter mode: while editing, the cursor is held at the viewport's
+    /// vertical middle.  Blank rows above the document (`typewriter_top_padding`) are virtual
+    /// viewport padding only — they never touch the buffer.
+    pub typewriter_mode: bool,
+    /// Virtual blank rows painted above document row 0 while the cursor is centered near the
+    /// start of the document.  Always 0 outside typewriter mode.
+    pub typewriter_top_padding: usize,
+    /// Logical top padding for the current viewport height (see
+    /// [`Self::typewriter_padding`]); the logical value survives a transiently short viewport.
+    /// Set every frame by `prepare_viewport` / viewport helpers.
+    pub viewport_height: usize,
+    /// Set when the reader scrolls freely or positions the cursor with the mouse. The next
+    /// keyboard movement or edit clears it and re-centers.
+    pub typewriter_manual_scroll: bool,
     /// Block the cursor is inside; used for reveal jitter suppression.
     pub cursor_block_idx: Option<usize>,
     /// Cursor's buffer line, so the reveal timer resets per logical line rather than per block.
@@ -449,6 +463,10 @@ impl EditorState {
             dirty: false,
             kill_ring: String::new(),
             scroll: 0,
+            typewriter_mode: false,
+            typewriter_top_padding: 0,
+            viewport_height: 0,
+            typewriter_manual_scroll: false,
             cursor_block_idx: None,
             cursor_line_idx: None,
             cursor_block_entered_at: None,
@@ -614,6 +632,7 @@ impl EditorState {
     pub fn enter_diff_mode(&mut self, diff_state: DiffState) {
         self.pre_diff_scroll = self.scroll;
         self.scroll = 0;
+        self.typewriter_top_padding = 0;
         self.diff = Some(diff_state);
         self.mode = Mode::Diff;
         self.diff_parse_dirty = true; // Deferred a frame — see the field's doc.
@@ -746,6 +765,13 @@ impl EditorState {
         viewport_width: usize,
     ) {
         if self.search.is_none() {
+            return;
+        }
+        // Typewriter mode owns the viewport as one signed offset (scroll minus top padding):
+        // a keyboard search jump recenters the cursor and clears any free-scroll state, so
+        // scroll and padding can never both be positive (which would skip content rows).
+        if self.typewriter_active() {
+            self.recenter_cursor(viewport_height, viewport_width);
             return;
         }
         self.scroll_cursor_comfortably_into_view(viewport_height, viewport_width);
@@ -925,8 +951,7 @@ impl EditorState {
     /// before and after (the rows above it are unchanged), so simply leaving `scroll` alone pins
     /// the block's top and everything above it and lets only the content below reflow — the same
     /// feel as an image/mermaid reveal.  On the toggle frame we therefore just re-run
-    /// `ensure_cursor_visible`, which scrolls the *minimum* to keep the cursor on screen (usually
-    /// nothing) rather than dragging the whole document to re-pin the cursor's exact row.
+    /// cursor visibility reconciliation, which respects a freely positioned typewriter viewport.
     pub fn anchor_stacked_reveal(&mut self, width: usize, height: usize) {
         if self.mode != Mode::Rendered || width == 0 {
             // Re-entering (mode switch) should be treated as a fresh toggle, not a
@@ -936,7 +961,7 @@ impl EditorState {
         }
         let has_reveal = self.effective_rows(width).has_reveal();
         if has_reveal != self.prev_stacked_has_reveal {
-            self.ensure_cursor_visible(height, width);
+            self.ensure_cursor_visible_after_reveal(height, width);
         }
         self.prev_stacked_has_reveal = has_reveal;
     }
@@ -1281,6 +1306,13 @@ impl EditorState {
         if viewport_width == 0 {
             return;
         }
+        if self.typewriter_active() {
+            // Screen rows include the virtual top padding, so solve in the signed view-offset
+            // space where the padding is consumed or restored as one value.
+            let visual = self.cursor_visual_row(viewport_width);
+            self.set_typewriter_view_offset(visual as isize - target_row as isize);
+            return;
+        }
         match self.mode {
             crate::editor::Mode::Raw => {
                 set_raw_scroll_for_screen_row(self, target_row, viewport_width)
@@ -1300,7 +1332,9 @@ pub(super) fn line_text_trimmed(buf: &crate::document::Buffer, line: usize) -> S
 // ── Cursor screen-row helpers ──────────────────────────────────────────────
 
 fn raw_cursor_screen_row(state: &EditorState, width: usize) -> usize {
-    raw_cursor_visual_row(state, width).saturating_sub(state.scroll)
+    raw_cursor_visual_row(state, width)
+        .saturating_sub(state.scroll)
+        .saturating_add(state.typewriter_padding())
 }
 
 pub(super) fn raw_cursor_visual_row(state: &EditorState, width: usize) -> usize {
@@ -1317,7 +1351,9 @@ fn set_raw_scroll_for_screen_row(state: &mut EditorState, target_row: usize, wid
 }
 
 fn rendered_cursor_screen_row(state: &EditorState, width: usize) -> usize {
-    rendered_cursor_visual_row(state, width).saturating_sub(state.scroll)
+    rendered_cursor_visual_row(state, width)
+        .saturating_sub(state.scroll)
+        .saturating_add(state.typewriter_padding())
 }
 
 pub(super) fn rendered_cursor_visual_row(state: &EditorState, width: usize) -> usize {
@@ -2203,5 +2239,31 @@ mod tests {
             band,
             "an invalid formula holds the last resolved band, not the 1-row placeholder",
         );
+    }
+
+    #[test]
+    fn typewriter_delayed_stacked_reveal_respects_manual_scroll() {
+        let src = "a\n\nb\n\none\ntwo\nthree\n\nafter\n\nmore\n\nlast";
+        let mut state = EditorState::new(Buffer::from_str(src), theme());
+        state.mode = Mode::Rendered;
+        let (w, h) = (20, 10);
+        state.set_viewport_width(w);
+        state.set_reflow(true);
+        state.set_typewriter_mode(true);
+        state.cursor.offset = src.find("one").unwrap();
+        state.update_cursor_block();
+        state.cursor_block_entered_at = Some(std::time::Instant::now());
+        state.typewriter_sync(h, w);
+        assert!(!state.effective_rows(w).has_reveal());
+        state.anchor_stacked_reveal(w, h);
+        state.typewriter_scroll_by(3, h, w);
+        let offset = state.typewriter_view_offset();
+
+        state.cursor_block_entered_at = None;
+        assert!(state.effective_rows(w).has_reveal());
+        state.anchor_stacked_reveal(w, h);
+        state.typewriter_sync(h, w);
+        assert_eq!(state.typewriter_view_offset(), offset);
+        assert!(state.typewriter_manual_scroll);
     }
 }

@@ -84,6 +84,11 @@ impl ImageLayoutSnapshot {
     }
 }
 
+/// Cache key for [`build_snapshots_cached`]: scroll, typewriter top padding, area and parse
+/// version.  The padding is load-bearing: consuming it moves the image without changing
+/// `scroll` or the parse.
+pub type ImageSnapshotsKey = (usize, usize, Rect, u64);
+
 /// One snapshot per `Block::ImageBlock` whose reserved rows intersect the viewport.
 ///
 /// `scroll` is the visual rows skipped at the top; `area` is the document area, excluding the
@@ -91,16 +96,22 @@ impl ImageLayoutSnapshot {
 /// even when partly scrolled off, keeping the dimensions stable across scrolls so
 /// `paint_images` can reuse the cached `StatefulProtocol` encoding.
 ///
-/// The cached wrapper refreshes `snapshots` in place only when the key (`scroll`, `area`,
-/// `parsed_version`) changes, so idle redraws don't pay the O(lines × images) scan.
+/// The cached wrapper refreshes `snapshots` in place only when the key (`scroll`, top
+/// padding, `area`, `parsed_version`) changes, so idle redraws don't pay the O(lines × images)
+/// scan.
 pub fn build_snapshots_cached(
     state: &EditorState,
     area: Rect,
     scroll: usize,
     snapshots: &mut Vec<ImageLayoutSnapshot>,
-    cache_key: &mut Option<(usize, Rect, u64)>,
+    cache_key: &mut Option<ImageSnapshotsKey>,
 ) {
-    let key = (scroll, area, state.parsed_version);
+    let key = (
+        scroll,
+        state.typewriter_padding(),
+        area,
+        state.parsed_version,
+    );
     if *cache_key == Some(key) {
         return;
     }
@@ -150,9 +161,9 @@ pub fn build_snapshots(state: &EditorState, area: Rect, scroll: usize) -> Vec<Im
             }
             _ => 0,
         };
-        let image_top = area.y as isize + y_offset;
+        let image_top = area.y as isize + state.typewriter_padding() as isize + y_offset;
         let image_bottom = image_top + reserved - source_rows_below;
-        let viewport_top = area.y as isize;
+        let viewport_top = area.y as isize + state.typewriter_padding() as isize;
         let viewport_bottom = (area.y as isize) + area.height as isize;
         // Not even one row intersects the viewport.
         if image_bottom <= viewport_top || image_top >= viewport_bottom {

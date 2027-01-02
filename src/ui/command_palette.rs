@@ -206,6 +206,7 @@ fn section_of(action: &Action) -> &'static str {
         | Action::ToggleVimMode
         | Action::ToggleLimitWidth
         | Action::ToggleDiffOnChange
+        | Action::ToggleTypewriter
         | Action::ToggleDetails
         | Action::ToggleAllDetails => "View",
         Action::FollowLinkUnderCursor

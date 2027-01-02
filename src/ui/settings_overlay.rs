@@ -46,7 +46,7 @@ pub(crate) use self::rows::{
     HEADER_NOTE, LABEL_AUTOSAVE, LABEL_BIG_H1, LABEL_BLINK_CURSOR, LABEL_DIFF_ON_CHANGE,
     LABEL_LIMIT_WIDTH, LABEL_LINE_NUMBERS, LABEL_MATH_PREVIEW, LABEL_REFLOW, LABEL_SCROLL_SPEED,
     LABEL_SHOW_DIAGRAMS, LABEL_SHOW_IMAGES, LABEL_SHOW_REMOTE_IMAGES, LABEL_SYNTAX_HIGHLIGHTING,
-    LABEL_TABLE_BUTTONS, LABEL_VIM_MODE, LABEL_VISUAL_LINE_NAV,
+    LABEL_TABLE_BUTTONS, LABEL_TYPEWRITER_MODE, LABEL_VIM_MODE, LABEL_VISUAL_LINE_NAV,
 };
 
 /// All row labels in display order, dividers included; pinned by the App-level
@@ -909,6 +909,7 @@ mod tests {
                 "Autosave",
                 "Big H1 headings",
                 "Reflow paragraphs",
+                "Typewriter mode",
                 "Blink cursor",
                 "Check for updates",
                 "Daily tips",

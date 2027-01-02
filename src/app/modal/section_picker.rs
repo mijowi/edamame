@@ -20,14 +20,25 @@ pub struct SectionPickerModal {
     list: SearchableList<HeadingEntry>,
     /// `editor.scroll` at open time, restored on cancel.
     original_scroll: usize,
+    /// Typewriter view snapshot: padding and free-scroll flag restored with the scroll.
+    original_padding: usize,
+    original_manual_scroll: bool,
     esc_button_rect: Option<Rect>,
 }
 
 impl SectionPickerModal {
-    pub fn new(entries: Vec<HeadingEntry>, focused: usize, original_scroll: usize) -> Self {
+    pub fn new(
+        entries: Vec<HeadingEntry>,
+        focused: usize,
+        original_scroll: usize,
+        original_padding: usize,
+        original_manual_scroll: bool,
+    ) -> Self {
         Self {
             list: build_section_list(entries, focused),
             original_scroll,
+            original_padding,
+            original_manual_scroll,
             esc_button_rect: None,
         }
     }
@@ -42,7 +53,11 @@ impl SectionPickerModal {
             }
             ListEvent::Cancelled => {
                 let original = self.original_scroll;
-                ModalOutcome::CloseAnd(Box::new(move |app| app.cancel_section_jump(original)))
+                let padding = self.original_padding;
+                let manual = self.original_manual_scroll;
+                ModalOutcome::CloseAnd(Box::new(move |app| {
+                    app.cancel_section_jump(original, padding, manual)
+                }))
             }
             ListEvent::Submitted(i) => {
                 let entry = &self.list.items()[i];
@@ -97,7 +112,11 @@ impl Modal for SectionPickerModal {
         // live; route through the same cancel callback as keyboard Esc.
         if super::types::esc_rect_hit(self.esc_button_rect, col, row) {
             let original = self.original_scroll;
-            return ModalOutcome::CloseAnd(Box::new(move |app| app.cancel_section_jump(original)));
+            let padding = self.original_padding;
+            let manual = self.original_manual_scroll;
+            return ModalOutcome::CloseAnd(Box::new(move |app| {
+                app.cancel_section_jump(original, padding, manual)
+            }));
         }
         match self.list.handle_click(col, row) {
             ListEvent::Submitted(i) => {

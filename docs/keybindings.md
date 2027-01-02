@@ -164,7 +164,7 @@ These are reachable from the command palette (`Ctrl-P`), or you can bind them yo
 **Documentation** — Help: Documentation (the index), and one entry per page: Docs: Getting started, Editing, Keybindings, Configuration, Themes, Vim mode, Security  
 **Insert** — Link, Image, Footnote  
 **Fix-ups** — Delete footnote, Renumber footnotes, Fix list numbering  
-**Toggles** — Vim mode, Autosave, Big H1, Line numbers, Blink cursor, Visual line navigation, Limit editor width, Diff on external change, Table buttons  
+**Toggles** — Vim mode, Autosave, Big H1, Line numbers, Blink cursor, Visual line navigation, Limit editor width, Diff on external change, Typewriter mode, Table buttons<br>
 **View** — Expand/collapse all sections  
 
 A handful of actions are not in the palette either, because they only make sense as a held-down key. Bind them in `keybindings.toml` if you want them: `ScrollUp`, `ScrollDown`, `MoveLineStart`, the unconditional table-cell moves `TableNextCell`, `TableNextRow`, `TablePrevRow`, and `ToggleDetails`, which expands or collapses a section.

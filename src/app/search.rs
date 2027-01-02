@@ -725,4 +725,71 @@ mod tests {
         assert!(app.editor.search.is_none());
         assert_eq!(app.editor.mode, crate::editor::Mode::Diff);
     }
+
+    #[test]
+    fn keyboard_scroll_in_search_flow_with_typewriter_free_scrolls_without_recentering() {
+        let src: String = (0..40).map(|i| format!("line {i:02}\n")).collect();
+        let mut app = app_with_buffer(&src, 0);
+        app.editor.mode = crate::editor::Mode::Rendered;
+        app.editor.set_viewport_width(20);
+        app.editor.sync_reflow_for_mode();
+        app.editor.set_typewriter_mode(true);
+        app.editor.update_cursor_block();
+        app.editor.recenter_cursor(10, 20);
+        assert_eq!(app.editor.typewriter_top_padding, 5);
+        app.enter_search_flow("line".to_owned(), Some("row".to_owned()));
+        // `prepare_viewport` would have consumed the deferred match scroll by now.
+        app.editor.pending_focus_scroll = false;
+        let before = app.editor.typewriter_view_offset();
+
+        app.dispatch_action(Action::ScrollDown, 10, 20);
+        assert!(
+            app.editor.typewriter_manual_scroll,
+            "search-flow scroll is a free scroll"
+        );
+        let after = app.editor.typewriter_view_offset();
+        assert_ne!(after, before, "the keyboard scroll must move the viewport");
+        app.editor.typewriter_sync(10, 20);
+        assert_eq!(
+            app.editor.typewriter_view_offset(),
+            after,
+            "the per-frame sync must not recenter a search-flow scroll"
+        );
+    }
+
+    #[test]
+    fn typewriter_search_jump_after_free_scroll_recenters_cleanly() {
+        let src: String = (0..40).map(|i| format!("line {i:02}\n\n")).collect();
+        let mut app = app_with_buffer(&src, 0);
+        app.editor.mode = crate::editor::Mode::Rendered;
+        app.editor.set_viewport_width(20);
+        app.editor.sync_reflow_for_mode();
+        app.editor.set_typewriter_mode(true);
+        app.editor.update_cursor_block();
+        app.editor.recenter_cursor(10, 20);
+        assert_eq!(app.editor.typewriter_top_padding, 5);
+
+        // A wheel nudge at the centered top marks the view free-scrolled.
+        assert!(app.editor.typewriter_scroll_by(-1, 10, 20));
+        assert!(app.editor.typewriter_manual_scroll);
+        assert_eq!(app.editor.typewriter_top_padding, 5);
+
+        // Entering a search flow jumps to the match; keyboard navigation must recenter.
+        app.enter_search_flow("line 39".to_owned(), None);
+        if app.editor.pending_focus_scroll {
+            app.editor.scroll_focused_match_into_view(10, 20);
+            app.editor.pending_focus_scroll = false;
+        }
+        assert!(
+            !(app.editor.scroll > 0 && app.editor.typewriter_top_padding > 0),
+            "scroll {} and padding {} both positive: content rows are silently skipped",
+            app.editor.scroll,
+            app.editor.typewriter_top_padding
+        );
+        assert_eq!(
+            app.editor.cursor_screen_row(20),
+            5,
+            "search navigation must keep the cursor centered"
+        );
+    }
 }

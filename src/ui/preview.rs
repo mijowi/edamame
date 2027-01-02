@@ -17,12 +17,13 @@ pub struct PreviewState {
     /// Visible `Block::ImageBlock` snapshots, populated in `EditorView::render` before the
     /// line-render pass so the image overlay can paint into each placeholder's cells.
     pub image_snapshots: Vec<super::ImageLayoutSnapshot>,
-    /// `(scroll, area, parsed_version)`; a match reuses `image_snapshots` instead of rebuilding.
-    pub image_snapshots_key: Option<(usize, ratatui::layout::Rect, u64)>,
+    /// `(scroll, top_padding, area, parsed_version)`; a match reuses `image_snapshots`
+    /// instead of rebuilding.
+    pub image_snapshots_key: Option<super::image_view::ImageSnapshotsKey>,
     /// Link snapshots for preview-mode click hit-testing, populated in `EditorView::render`.
     pub link_snapshots: Vec<super::LinkLayoutSnapshot>,
     /// Same scheme as `image_snapshots_key`.
-    pub link_snapshots_key: Option<(usize, ratatui::layout::Rect, u64)>,
+    pub link_snapshots_key: Option<(usize, usize, ratatui::layout::Rect, u64)>,
 }
 
 /// A read-only, scrollable preview of rendered Markdown lines, borrowed from

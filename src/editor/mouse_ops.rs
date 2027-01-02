@@ -125,21 +125,26 @@ pub fn hit_test_clickable_non_link(
     viewport_width: usize,
     snapshots: &[TableLayoutSnapshot],
 ) -> bool {
+    // Table snapshots are built relative to the area below typewriter top padding,
+    // while mouse rows are document-area relative.
+    let table_row = row.checked_sub(state.typewriter_padding() as u16);
     // Checked before the "past end of line" early return: the `⠿` row handle sits in the
     // external gutter, beyond the table's own line width.
-    for snap in snapshots {
-        match snap.hit_test(col, row) {
-            Some(TableHit::RowHandle { .. })
-            | Some(TableHit::ColumnHandle { .. })
-            | Some(TableHit::DeleteRowHandle { .. })
-            | Some(TableHit::DeleteColumnHandle { .. }) => return true,
-            // Same predicate as `dispatch_table_click`: the leftmost outer border is inert.
-            Some(TableHit::ColumnBorder { col_idx })
-                if col_idx > 0 && col_idx <= snap.col_count =>
-            {
-                return true;
+    if let Some(table_row) = table_row {
+        for snap in snapshots {
+            match snap.hit_test(col, table_row) {
+                Some(TableHit::RowHandle { .. })
+                | Some(TableHit::ColumnHandle { .. })
+                | Some(TableHit::DeleteRowHandle { .. })
+                | Some(TableHit::DeleteColumnHandle { .. }) => return true,
+                // Same predicate as `dispatch_table_click`: the leftmost outer border is inert.
+                Some(TableHit::ColumnBorder { col_idx })
+                    if col_idx > 0 && col_idx <= snap.col_count =>
+                {
+                    return true;
+                }
+                _ => {}
             }
-            _ => {}
         }
     }
 
@@ -422,9 +427,12 @@ fn dispatch_table_click(
     viewport_height: usize,
     viewport_width: usize,
 ) -> bool {
+    let Some(table_row) = row.checked_sub(state.typewriter_padding() as u16) else {
+        return false;
+    };
     let Some((snap, hit)) = snapshots
         .iter()
-        .find_map(|s| s.hit_test(col, row).map(|h| (s, h)))
+        .find_map(|s| s.hit_test(col, table_row).map(|h| (s, h)))
     else {
         return false;
     };
@@ -551,8 +559,18 @@ fn focus_table_first(
     state.cursor.offset = offset.min(state.buffer.len_chars());
     state.cursor.preferred_col = state.current_visual_col(viewport_width);
     state.update_cursor_block();
-    state.ensure_cursor_visible(viewport_height, viewport_width);
+    keep_text_under_pointer(state, viewport_height, viewport_width);
     true
+}
+
+/// Keep text under the pointer across presses, drags, and repeated clicks. The next keyboard
+/// movement or edit can resume typewriter centering just as it does after a wheel scroll.
+fn keep_text_under_pointer(state: &mut EditorState, height: usize, width: usize) {
+    if state.typewriter_active() {
+        state.typewriter_free_scroll();
+    } else {
+        state.ensure_cursor_visible(height, width);
+    }
 }
 
 /// Apply a mouse action to the editor.
@@ -572,6 +590,22 @@ pub fn apply(
     if state.mode == Mode::Preview {
         apply_preview_action(state, action, drag_target, viewport_width);
         return;
+    }
+
+    // Virtual typewriter padding is not document content: a press or drag in the blank band
+    // must not resolve to document start/end or move the cursor/selection.
+    if let MouseAction::Click { row, .. }
+    | MouseAction::DoubleClick { row, .. }
+    | MouseAction::TripleClick { row, .. }
+    | MouseAction::Drag { row, .. } = &action
+    {
+        if (*row as usize) < state.typewriter_padding() {
+            if !matches!(action, MouseAction::Drag { .. }) {
+                *drag_target = None;
+                state.drag_in_progress = false;
+            }
+            return;
+        }
     }
 
     match action {
@@ -640,7 +674,7 @@ pub fn apply(
                         state.cursor.preferred_col = state.current_visual_col(viewport_width);
                         state.update_cursor_block();
                         state.cursor_block_entered_at = None;
-                        state.ensure_cursor_visible(viewport_height, viewport_width);
+                        keep_text_under_pointer(state, viewport_height, viewport_width);
                         *drag_target = None;
                         state.drag_in_progress = false;
                         return;
@@ -662,7 +696,7 @@ pub fn apply(
                 // edge and makes vertical nav clamp every row to its end.
                 state.cursor.preferred_col = state.current_visual_col(viewport_width);
                 state.update_cursor_block();
-                state.ensure_cursor_visible(viewport_height, viewport_width);
+                keep_text_under_pointer(state, viewport_height, viewport_width);
                 *drag_target = Some(DragTarget::TextSelection {
                     anchor: state.cursor.offset,
                     // Raw shows the pipes, so free selection is correct there.
@@ -705,7 +739,7 @@ pub fn apply(
                 state.cursor.offset = offset.min(state.buffer.len_chars());
                 select_word_at_cursor(state);
                 state.update_cursor_block();
-                state.ensure_cursor_visible(viewport_height, viewport_width);
+                keep_text_under_pointer(state, viewport_height, viewport_width);
                 *drag_target = None;
             }
         }
@@ -731,7 +765,7 @@ pub fn apply(
                 state.cursor.offset = offset.min(state.buffer.len_chars());
                 select_line_at_cursor(state);
                 state.update_cursor_block();
-                state.ensure_cursor_visible(viewport_height, viewport_width);
+                keep_text_under_pointer(state, viewport_height, viewport_width);
                 *drag_target = None;
             }
         }
@@ -763,7 +797,7 @@ pub fn apply(
                     } else {
                         state.update_cursor_block();
                     }
-                    state.ensure_cursor_visible(viewport_height, viewport_width);
+                    keep_text_under_pointer(state, viewport_height, viewport_width);
                 }
             }
             Some(DragTarget::TableRow {
@@ -778,8 +812,10 @@ pub fn apply(
                     .iter()
                     .find(|s| s.table_byte_start == *table_byte_start)
                 {
-                    if let Some(row_idx) = snap.data_row_at_y(row) {
-                        *hover_row_idx = row_idx;
+                    if let Some(table_row) = row.checked_sub(state.typewriter_padding() as u16) {
+                        if let Some(row_idx) = snap.data_row_at_y(table_row) {
+                            *hover_row_idx = row_idx;
+                        }
                     }
                 }
             }
@@ -901,7 +937,7 @@ fn extend_selection_to_click(
     state.cursor.preferred_col = state.current_visual_col(viewport_width);
     state.selection = Some(Selection { anchor, active });
     state.update_cursor_block();
-    state.ensure_cursor_visible(viewport_height, viewport_width);
+    keep_text_under_pointer(state, viewport_height, viewport_width);
     *drag_target = Some(DragTarget::TextSelection { anchor, cell });
     if !keeps_reveal {
         state.drag_in_progress = true;
@@ -985,6 +1021,8 @@ fn image_block_at_click(state: &EditorState, row: usize, viewport_width: usize) 
     if state.mode == Mode::Raw || state.parsed.image_blocks.is_empty() {
         return None;
     }
+    // A click inside the virtual typewriter top padding lands on no block.
+    let row = state.doc_screen_row(row)?;
     let (line_idx, _) =
         state.rendered_line_at_visual_row(state.scroll.saturating_add(row), viewport_width);
     state
@@ -1045,6 +1083,27 @@ pub fn set_scroll_absolute(
     viewport_height: usize,
 ) {
     let total = state.total_visual_rows_for_mode(viewport_width);
+    if state.typewriter_active() {
+        // Scrollbar positions live in the virtual coordinate space that includes the centered
+        // top-padding band, so the thumb and the free-scrolling view agree at every row.
+        let target = (viewport_height / 2) as isize;
+        let max_position = state
+            .typewriter_scrollbar_total(viewport_height, viewport_width)
+            .saturating_sub(viewport_height);
+        let mut offset = position as isize - target;
+        let current = state.typewriter_view_offset();
+        // The thumb saturates at the track ends while the view can still be wheeled into the
+        // virtual top/bottom bands; clicking a pinned thumb must not jump the view back.
+        if (position >= max_position && current > offset) || (position == 0 && current < offset) {
+            offset = current;
+        }
+        let max_offset = total.saturating_sub(1) as isize;
+        let min_offset = -(viewport_height.saturating_sub(1) as isize);
+        state.set_typewriter_view_offset(offset.clamp(min_offset, max_offset.max(min_offset)));
+        state.typewriter_manual_scroll = true;
+        return;
+    }
+    state.typewriter_free_scroll();
     let max_scroll = total.saturating_sub(viewport_height);
     state.scroll = position.min(max_scroll);
 }
@@ -1054,6 +1113,10 @@ pub fn set_scroll_absolute(
 /// to avoid its companion `clamp_cursor_to_viewport_top`.
 pub fn scroll_by_mouse(state: &mut EditorState, delta: i32, _viewport_width: usize) {
     if delta == 0 {
+        return;
+    }
+    if state.typewriter_active() {
+        state.typewriter_scroll_by(delta as isize, state.viewport_height, state.viewport_width);
         return;
     }
     let total = state.total_visual_rows_for_mode(state.viewport_width);
@@ -1357,5 +1420,68 @@ mod tests {
         // Rendered "▎ bold text", col 3 is the `o`: raw col 5.
         apply(&mut state, click_plain(3, 1), &mut target, &[], 10, 80);
         assert_eq!(state.cursor.offset, 2 + 5);
+    }
+
+    fn padded_lines(n: usize, mode: Mode, height: usize) -> EditorState {
+        let text: String = (0..n).map(|i| format!("line {i:02}\n")).collect();
+        let mut state = EditorState::new(Buffer::from_str(&text), theme());
+        state.mode = mode;
+        state.set_typewriter_mode(true);
+        state.set_viewport_width(40);
+        state.cursor.offset = 0;
+        state.update_cursor_block();
+        state.recenter_cursor(height, 40);
+        state
+    }
+
+    #[test]
+    fn typewriter_click_in_top_padding_is_ignored_rendered() {
+        let mut state = padded_lines(20, Mode::Rendered, 10);
+        assert_eq!(state.typewriter_top_padding, 5);
+        let mut target: Option<DragTarget> = None;
+        apply(&mut state, click_plain(2, 2), &mut target, &[], 10, 40);
+        assert_eq!(state.cursor.offset, 0);
+        assert_eq!(state.selection, None);
+        assert_eq!(target, None);
+    }
+
+    #[test]
+    fn typewriter_click_in_top_padding_is_ignored_raw() {
+        let mut state = padded_lines(20, Mode::Raw, 20);
+        let cursor = state.buffer.line_to_char(4);
+        state.cursor.offset = cursor;
+        state.update_cursor_block();
+        state.recenter_cursor(20, 40);
+        assert_eq!(state.typewriter_top_padding, 6);
+        let mut target: Option<DragTarget> = None;
+        apply(&mut state, click_plain(2, 2), &mut target, &[], 20, 40);
+        assert_eq!(state.cursor.offset, cursor);
+        assert_eq!(state.selection, None);
+        assert_eq!(target, None);
+    }
+
+    #[test]
+    fn typewriter_drag_into_top_padding_is_ignored() {
+        let mut state = padded_lines(20, Mode::Rendered, 10);
+        assert_eq!(state.typewriter_top_padding, 5);
+        let mut target: Option<DragTarget> = None;
+        // Row 6 is document row 1 (line 02); rows 0..4 are virtual padding.
+        apply(&mut state, click_plain(0, 6), &mut target, &[], 10, 40);
+        let clicked = state.cursor.offset;
+        assert_ne!(clicked, 0, "click on a document row moves the cursor");
+        assert_eq!(state.selection, None);
+        apply(
+            &mut state,
+            MouseAction::Drag { col: 3, row: 2 },
+            &mut target,
+            &[],
+            10,
+            40,
+        );
+        assert_eq!(
+            state.cursor.offset, clicked,
+            "drag in padding must not move"
+        );
+        assert_eq!(state.selection, None);
     }
 }

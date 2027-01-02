@@ -76,10 +76,8 @@ pub(super) fn back_link_glyph_at_click(
     if !(zone_start..glyph.end).contains(&(col as usize)) {
         return None;
     }
-    let (line_idx, _) = state.rendered_line_at_visual_row(
-        state.scroll.saturating_add(row as usize),
-        state.viewport_width,
-    );
+    let visual_row = state.visual_row_for_screen_row(row as usize)?;
+    let (line_idx, _) = state.rendered_line_at_visual_row(visual_row, state.viewport_width);
     let block_byte = state
         .parsed
         .source_map
