@@ -10,7 +10,7 @@ Contributors: see [docs/dev/releasing.md](docs/dev/releasing.md) for how these n
 
 ### Added
 
-- edamame can follow your terminal's light or dark mode. Set **Appearance** to **Auto** in the theme picker and choose a theme for each. It works in terminals that report their color scheme, such as Ghostty, kitty, and foot, and updates when edamame starts or you return from an external editor.
+- edamame can follow your terminal's light or dark mode. Set **Appearance** to **Auto** in the theme picker and choose a theme for each. It works in terminals that report their color scheme, such as Ghostty, kitty, and foot, and in most others by checking how light the background is. The color scheme is checked when edamame starts.
 - You can choose separate light and dark themes in `config.toml` with `theme = "light:GitHub Light,dark:Nord"`.
 - New theme: Edamame Light, the light version of the default theme.
 - `Shift-PageUp` / `Shift-PageDown` extend the selection by a page.
@@ -19,7 +19,7 @@ Contributors: see [docs/dev/releasing.md](docs/dev/releasing.md) for how these n
 ### Changed
 
 - In terminals that allow it, `Shift`+drag now selects text in edamame instead of using the terminal's own selection.
-- The daily update check now downloads the latest release's version number and its changelog entry from GitHub to see if a new version exists. We use this download count to roughly estimate how many people use edamame. Turning off **Check for updates** opts you out.
+- The daily update check now downloads the latest release's version number and changelog entry from GitHub to see if a new version exists. We use this GitHub download count to roughly estimate how many people use edamame. No information is sent other than your edamame version number. Turning off **Check for updates** opts you out. The manual update check sends nothing and does not add to the usage count.
 
 ### Fixed
 
@@ -31,6 +31,10 @@ Contributors: see [docs/dev/releasing.md](docs/dev/releasing.md) for how these n
 - In Raw mode, clicking a line below an image now places the cursor on that line. Before, it could jump to the image's line.
 - Dragging a selection onto an image now includes the image.
 - In Preview, a selection stays on its text when a section above it expands or collapses, or an image above it loads.
+
+### Security
+
+- Updated HTML export's sanitizer to fix a flaw in how it handled links in crafted MathML, and to stop crafted tables in a document's raw HTML from making export very slow.+- Updated HTML export's sanitizer to fix a flaw in how it handled links in crafted MathML, and to stop crafted tables in a document's raw HTML from making export very slow.
 
 ## [0.1.9] - 2026-12-05
 

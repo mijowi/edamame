@@ -11,7 +11,7 @@ use super::util::{blend, chrome, rgb};
 pub fn palette() -> Palette {
     let bg = rgb(0xfaf5ea);
     let ink = rgb(0x38332c);
-    let primary = rgb(0x33680a);
+    let primary = rgb(0x3a5400);
     Palette {
         text: ink,
         text_muted: blend(ink, bg, 0.20),
@@ -25,7 +25,7 @@ pub fn palette() -> Palette {
         accent: rgb(0x994126),
         link: rgb(0x205f8f),
 
-        success: rgb(0x3d6614),
+        success: rgb(0x2f6800),
         warning: rgb(0x7a5500),
         error: rgb(0xad291a),
 

@@ -12,7 +12,7 @@ This page covers what depends on the terminal, how to find out what yours suppor
 |---|---|---|
 | Images and diagrams | 24-bit color **and** an image protocol | `[Image: alt text]` placeholders; the document still reads |
 | Most themes | 24-bit color | A 256-color theme is substituted for the session |
-| `appearance = "auto"` | A terminal that reports its color scheme | The dark theme is used |
+| `appearance = "auto"` | A terminal that reports its color scheme or background color | The dark theme is used |
 | Mouse selection, table handles | Mouse reporting | Keyboard equivalents for everything; table handles are hidden |
 | A handful of chords | The kitty keyboard protocol | Those chords never arrive; use the palette or rebind |
 | Box-drawing and marker glyphs | A UTF-8 locale | Garbled table borders and list markers |
@@ -53,7 +53,11 @@ With [`appearance = "auto"`](themes.md#following-your-terminals-light-and-dark-m
 - tmux 3.6 or later, which guesses from the background color if the terminal it runs in doesn't report a scheme
 - Zellij 0.44.2 or later, when the terminal it runs in reports it
 
-iTerm2 has support too, but some versions ignore the question. At the time of writing, Alacritty, Konsole, WezTerm, and Windows Terminal don't answer it, so Auto uses your dark theme there; set `appearance` to `"light"` or `"dark"` instead.
+iTerm2 has support too, but some versions ignore the question.
+
+A terminal that doesn't answer is asked for its background color instead (`OSC 11`), and edamame treats a background lighter than mid-gray as light. Most terminals answer this, including Alacritty, Konsole, and WezTerm, as do multiplexers that don't pass the first question through. It follows your terminal's colors rather than its light or dark setting, so a theme with an unusual background can be classified wrongly. If a terminal answers neither question, or Auto picks the wrong side, set `appearance` to `"light"` or `"dark"` instead.
+
+On native Windows edamame can't ask either question, so Auto always uses your dark theme there, even in Windows Terminal; set `appearance` instead. Under WSL it asks as it does on Linux.
 
 kitty and foot report the colors they are using, not your desktop's setting. For Auto to follow your desktop, the terminal has to switch its own colors first. kitty does this if you set up its automatic light and dark themes (`light-theme.auto.conf` and `dark-theme.auto.conf`); foot switches only by key binding or signal.
 

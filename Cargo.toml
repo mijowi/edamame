@@ -80,7 +80,7 @@ anyhow = "1"
 # system allocator handles badly on macOS as well as Linux; mimalloc is a large win
 # on both (measured in docs/dev/performance.md).  It is C, but unlike `onig` (see
 # syntect below) it parses no document content, and `ring` already needs a C compiler.
-mimalloc = "0.1"
+mimalloc = "3.7"
 
 # Structured logging (to file only; never stdout)
 tracing = "0.1"
@@ -99,7 +99,7 @@ unicode-properties = { version = "0.1", default-features = false, features = ["g
 # `regex` so the vim→regex translator can reach backreferences and
 # lookaround, which the linear-time engine cannot express; it delegates to
 # `regex` for the simple fast path and backtracks only for a fancy feature.
-fancy-regex = "0.20"
+fancy-regex = "0.22"
 
 # Syntax highlighting for fenced code blocks — parsing only.  The feature
 # list is load-bearing, like `image`'s below:
@@ -150,7 +150,7 @@ arboard = { version = "3", optional = true, features = [
 # (docs/security.md), no matter what that line says.  It also dragged the
 # AVIF *encoder* (`ravif` → `rav1e` → the unmaintained `paste`,
 # RUSTSEC-2024-0436) into a program that encodes nothing.
-ratatui-image = { version = "11", default-features = false, features = [
+ratatui-image = { version = "12", default-features = false, features = [
   "crossterm",
 ] }
 
@@ -192,7 +192,7 @@ tempfile = "3"
 # crates.io and docs.rs use): raw HTML in a document survives export minus
 # scripts, event handlers, and code-running link schemes.  See
 # `export::html::sanitize_body` and docs/dev/security-invariants.md.
-ammonia = "4.2.5"
+ammonia = "4.2.7"
 # Decodes an exported image reference (`img/a%20b.png`) to the file a browser would load.
 # Already in the graph through `url` (via ammonia).
 percent-encoding = "2"
